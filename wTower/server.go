@@ -354,7 +354,12 @@ func reportCSV(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	rep, err := BuildReport(ctx, since, until)
+	scope, err := reportScope(r.URL.RawQuery)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	rep, err := BuildReport(ctx, since, until, scope)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -579,7 +584,11 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 		if !ok {
 			return nil, 400, fmt.Errorf("invalid since")
 		}
-		countries, sites, apps, err := destinationSummary(ctx, since)
+		scope := qsValue(qs, "scope", "")
+		if !validDestinationScope(scope) {
+			return nil, 400, fmt.Errorf("invalid scope")
+		}
+		countries, sites, apps, err := destinationSummary(ctx, since, scope)
 		if err != nil {
 			return nil, 500, err
 		}
@@ -594,6 +603,7 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 		}
 		return map[string]any{
 			"countries": countries, "sites": sites, "apps": apps,
+			"scope": scope,
 		}, 200, nil
 	case "/api/connection-history":
 		qs, err := url.ParseQuery(r.URL.RawQuery)
@@ -725,7 +735,11 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 		if err != nil {
 			return nil, 400, err
 		}
-		rep, err := BuildReport(ctx, since, until)
+		scope, err := reportScope(r.URL.RawQuery)
+		if err != nil {
+			return nil, 400, err
+		}
+		rep, err := BuildReport(ctx, since, until, scope)
 		if err != nil {
 			return nil, 400, err
 		}

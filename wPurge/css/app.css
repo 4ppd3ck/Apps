@@ -39,23 +39,21 @@ h1 { margin: 0; font-size: 22px; letter-spacing: .02em; }
 main { max-width: 1020px; margin: 0 auto; padding: 20px 24px 130px; }
 .error { background: #4a201b; border: 1px solid #7c352c; color: #ffd7d0; border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
 [data-theme="light"] .error { background: #fbe6e2; border-color: #e3a89e; color: #6e1d12; }
-/* ---- buildup summary panel: disk bar on top (segmented by verdict),
-   reclaimable hero line, then the two selectable verdict buttons ---- */
+/* ---- buildup summary panel: reclaimable composition bar on top
+   (segmented by verdict), reclaimable hero line, then the two selectable
+   verdict buttons ---- */
 .sumpanel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; }
 .diskbar { display: flex; height: 16px; border-radius: 99px; overflow: hidden; background: rgba(127,127,127,.14); }
 .diskbar span { display: block; min-width: 3px; }
 .seg-rebuild { background: var(--teal); }
 .seg-download { background: var(--indigo); }
 .seg-review { background: var(--amber); }
-.seg-other { background: rgba(127,127,127,.45); }
-.disklabel { font-size: 12px; color: var(--dim); margin-top: 8px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--dim); margin-top: 6px; }
 .legend .li { display: inline-flex; align-items: center; gap: 6px; }
 .legend .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 .legend .dot.seg-rebuild { background: var(--teal); }
 .legend .dot.seg-download { background: var(--indigo); }
 .legend .dot.seg-review { background: var(--amber); }
-.legend .dot.seg-other { background: rgba(127,127,127,.45); }
 .sumhero { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .sumhero .v { font-size: 26px; font-weight: 800; color: var(--teal); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .sumhero .k { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }

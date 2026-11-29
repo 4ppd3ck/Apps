@@ -1,6 +1,6 @@
 {
  "version": 1,
- "note": "Descale rules DB — Linux. Every rule is evaluated against the running OS, arch and machine (vars, requires, running apps) — a rule that does not apply simply reports 'unavailable'. Safety tiers: 'safe' = pre-selected and regenerable content; 'review' = never pre-checked, the user must opt in. Cleaning moves files to the freedesktop Trash (~/.local/share/Trash/files, with .trashinfo metadata so your file manager can restore them); action 'delete' is permanent; action 'command' runs an explicit shell command and is disabled until you set enabled=true. Optional per-rule fields: source (docs link), comeback (how the content regenerates), minAgeSetting (read a user setting instead of minAgeDays — 'downloads' = the Downloads-age setting).",
+ "note": "Descale rules DB — Linux. Every rule is evaluated against the running OS, arch and machine (vars, requires, running apps) — a rule that does not apply simply reports 'unavailable'. Safety tiers: 'safe' = pre-selected and regenerable content; 'review' = never pre-checked, the user must opt in. Cleaning moves files to the freedesktop Trash (~/.local/share/Trash/files, with .trashinfo metadata so your file manager can restore them); action 'delete' is permanent; action 'command' runs an explicit shell command and is disabled until you set enabled=true. Optional per-rule fields: source (docs link), comeback (how the content regenerates), minAgeSetting (read a user setting instead of minAgeDays — 'downloads' = the Downloads-age setting). Discovery rules (a \"discover\" list of artifact directory names plus \"discoverFrom\" start dirs, optionally a \"marker\" file beside — or inside, with markerIn \"self\" — each match) find project artifacts wherever they live under the start dirs: node_modules, __pycache__, a cargo target/, a venv. Each match moves to the Trash as one whole unit.",
  "vars": [],
  "rules": [
   {
@@ -197,6 +197,200 @@
    "paths": [
     "~/.m2/repository/*"
    ]
+  },
+  {
+   "id": "gradle-wrapper-dists",
+   "title": "Gradle — wrapper distributions",
+   "description": "Downloaded Gradle distributions in ~/.gradle/wrapper/dists — one per version any project’s wrapper asked for. Re-downloaded by the wrapper the next time a project runs that version.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "redownload",
+   "paths": [
+    "~/.gradle/wrapper/dists/*"
+   ],
+   "requires": {
+    "dirs": [
+     "~/.gradle"
+    ]
+   },
+   "comeback": "The wrapper downloads the distribution again the next time a project runs that Gradle version."
+  },
+  {
+   "id": "android-sdk-system-images",
+   "title": "Android SDK — emulator system images",
+   "description": "Android OS images used to create emulators, one per API level and architecture (~/Android/Sdk/system-images). Big re-downloads; an AVD that references a removed image fetches it again before it can start.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "redownload",
+   "paths": [
+    "~/Android/Sdk/system-images/*"
+   ],
+   "requires": {
+    "dirs": [
+     "~/Android/Sdk"
+    ]
+   },
+   "comeback": "Download any image again from Android Studio’s SDK Manager or with sdkmanager."
+  },
+  {
+   "id": "vscode-caches",
+   "title": "VS Code — caches",
+   "description": "Cached data under ~/.config/Code: CachedExtensionVSIXs (downloaded extension installers), CachedData, Code Cache and GPUCache. Regenerated as VS Code runs. Skipped entirely while VS Code is open.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "paths": [
+    "~/.config/Code/CachedData/*",
+    "~/.config/Code/Code Cache/*",
+    "~/.config/Code/GPUCache/*",
+    "~/.config/Code/CachedExtensionVSIXs/*"
+   ],
+   "runningApps": [
+    "Code"
+   ],
+   "requires": {
+    "dirs": [
+     "~/.config/Code"
+    ]
+   },
+   "comeback": "VS Code rebuilds its caches as you use it; extensions are re-fetched from the marketplace on demand."
+  },
+  {
+   "id": "proj-node-modules",
+   "title": "node_modules — project dependencies",
+   "description": "Every package a JavaScript project depends on, installed from its package.json and lockfile (npm, Yarn, pnpm, Bun) — found wherever the project lives, at any depth. Each node_modules moves to the Trash as one unit; nothing is pre-descended into. Quit a project's dev server before cleaning it: a running process may hold files open.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "redownload",
+   "discover": [
+    "node_modules"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "comeback": "Run your package manager's install command (npm install, yarn, pnpm install or bun install) and it is rebuilt exactly from the lockfile."
+  },
+  {
+   "id": "proj-python-bytecode",
+   "title": "Python — bytecode & tool caches",
+   "description": "Python's per-project bytecode and linter/test caches (__pycache__, .pytest_cache, .mypy_cache, .ruff_cache) — regenerated automatically, wherever the project lives, at any depth.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "discover": [
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "comeback": "Regenerated automatically the next time Python or the tools run in that project."
+  },
+  {
+   "id": "proj-cargo-target",
+   "title": "Rust — cargo target folders",
+   "description": "Everything Cargo compiled for a project, for every profile and target — the target/ directory beside a Cargo.toml, wherever the project lives. cargo clean does the same; the first build afterwards takes longer.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "discover": [
+    "target"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "marker": [
+    "Cargo.toml"
+   ],
+   "comeback": "Cargo compiles it again on the next build. The tool's own command is `cargo clean`."
+  },
+  {
+   "id": "proj-next-build",
+   "title": "JS framework — build output & caches",
+   "description": "Build output and caches of JavaScript meta-frameworks beside a package.json: Next.js (.next), Nuxt (.nuxt), SvelteKit (.svelte-kit), Parcel (.parcel-cache), Turborepo (.turbo) — found wherever the project lives, at any depth.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "discover": [
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".parcel-cache",
+    ".turbo"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "marker": [
+    "package.json"
+   ],
+   "comeback": "The framework regenerates everything on the next dev or build command."
+  },
+  {
+   "id": "proj-gradle-build",
+   "title": "Gradle — project build folders",
+   "description": "Gradle build output — the build/ folder beside a build.gradle or settings.gradle, wherever the project lives. Regenerated by the next Gradle build, but it can hold signed release APKs that are not trivially reproducible, so this is never pre-selected.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "review",
+   "discover": [
+    "build"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "marker": [
+    "build.gradle",
+    "settings.gradle"
+   ],
+   "comeback": "Regenerated by the next Gradle build; signed release artifacts need your keystore again."
+  },
+  {
+   "id": "proj-python-venv",
+   "title": "Python — virtual environments",
+   "description": "Python virtual environments: a venv or .venv folder holding pyvenv.cfg, wherever the project lives. Recreatable from a requirements file — but one without pinned requirements may hold packages that are hard to reconstruct, so this is never pre-selected.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "review",
+   "discover": [
+    "venv",
+    ".venv"
+   ],
+   "discoverFrom": [
+    "~"
+   ],
+   "marker": [
+    "pyvenv.cfg"
+   ],
+   "markerIn": "self",
+   "comeback": "Recreate with python -m venv and reinstall from the project's requirements file, if it keeps one."
   },
   {
    "id": "trash-empty",

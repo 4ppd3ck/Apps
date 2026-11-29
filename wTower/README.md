@@ -96,7 +96,7 @@ The dashboard lives at `http://127.0.0.1:8765` (change with `--port`).
 
 | Area | Features |
 |---|---|
-| **Watch** | Live connection table (app, PID, user, protocol, host, geo, per-connection block, per-domain DNS block) · per-app and per-site traffic · connections by country/city · data-transfer totals per period · connection history (persisted, filterable) · "new this week" badges on freshly seen destinations |
+| **Watch** | Live connection table (app, PID, user, protocol, host, geo, per-connection block, per-domain DNS block) · per-app and per-site traffic · traffic **scope lens** (internet / LAN / loopback, loopback rows named after the listening process, dashed local series on the chart) · connections by country/city · data-transfer totals per period · connection history (persisted, filterable) · "new this week" badges on freshly seen destinations |
 | **Site visits** | Reconstructed *visits*: one app's sockets to one site, merged back together when the network gap is small (2–30 min, your choice) — each with start time, the moment the network closed (or "still open"), wall-clock span, active transfer time, and exact in/out bytes summed from that visit's own connection counters. Naming uses the DNS shield's answer map when its query log is on, then reverse DNS |
 | **Privacy** | Camera / mic / contacts / calendar / automation (AppleScript) events on macOS (TCC) and Windows (ConsentStore) · per-app file-open tracing · on-demand root file tracing with a padlock toggle |
 | **Block** | Rule types: `ip`, `ip:port`, app (path), country (all its IPv4 ranges), blocklist file, pasted IP list, wGrid-managed provider lists · one-click re-apply · per-country ⛔ from the geo table · global pause/resume for every enforced rule |

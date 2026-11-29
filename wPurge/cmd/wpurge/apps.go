@@ -273,6 +273,9 @@ func listAppsMac() []AppInfo {
 		bundles = append(bundles, matches...)
 	}
 	sort.Strings(bundles)
+	// one process snapshot for the whole list: the per-app pgrep spawned
+	// one process per installed application on every list build
+	procs, _ := procsSnapshot()
 	sys := make([]AppInfo, len(bundles))
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
@@ -282,7 +285,7 @@ func listAppsMac() []AppInfo {
 		go func(i int, b string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			info := appInfoFor(b)
+			info := appInfoFor(b, procs)
 			info.Scope = "system"
 			sys[i] = info
 		}(i, b)
@@ -306,6 +309,7 @@ func listAppsLinux() []AppInfo {
 	}
 	byID := map[string]AppInfo{}
 	var order []string
+	procs, _ := procsSnapshot()
 	for _, sc := range scopes {
 		matches, _ := filepath.Glob(filepath.Join(sc.dir, "*.desktop"))
 		sort.Strings(matches)
@@ -314,7 +318,7 @@ func listAppsLinux() []AppInfo {
 			if _, dup := byID[id]; dup && sc.scope != "user" {
 				continue // user entry wins over the system one
 			}
-			info := desktopAppInfo(p, id)
+			info := desktopAppInfo(p, id, procs)
 			if info.Name == "" {
 				continue // not a displayable entry (e.g. action-only file)
 			}
@@ -332,7 +336,9 @@ func listAppsLinux() []AppInfo {
 }
 
 // desktopAppInfo parses the small subset of a .desktop file Descale needs.
-func desktopAppInfo(path, id string) AppInfo {
+// procs is the shared one-shot process snapshot (nil/empty = unknown —
+// nothing shows as running rather than a wrong guess).
+func desktopAppInfo(path, id string, procs map[string]bool) AppInfo {
 	info := AppInfo{Path: path, ID: id, Kind: "app"}
 	noDisplay := false
 	f, err := os.Open(path)
@@ -378,15 +384,15 @@ func desktopAppInfo(path, id string) AppInfo {
 	if noDisplay || info.Name == "" {
 		return AppInfo{Path: path, ID: id, Kind: "app"} // hidden entry
 	}
-	if info.Exe != "" {
-		if running, ok := runningApps([]string{info.Exe}); ok && len(running) > 0 {
-			info.Running = true
-		}
+	if info.Exe != "" && procs[info.Exe] {
+		info.Running = true
 	}
 	return info
 }
 
-func appInfoFor(bundle string) AppInfo {
+// appInfoFor reads one .app bundle's identity and checks it against the
+// shared process snapshot (nil = unknown — nothing shows as running).
+func appInfoFor(bundle string, procs map[string]bool) AppInfo {
 	info := AppInfo{Path: bundle, Name: strings.TrimSuffix(filepath.Base(bundle), ".app"), Kind: "app"}
 	if d, err := readPlist(filepath.Join(bundle, "Contents", "Info.plist")); err == nil {
 		if v, ok := d["CFBundleIdentifier"].(string); ok {
@@ -406,9 +412,7 @@ func appInfoFor(bundle string) AppInfo {
 	if exe == "" {
 		exe = strings.TrimSuffix(filepath.Base(bundle), ".app")
 	}
-	if running, ok := runningApps([]string{exe}); ok && len(running) > 0 {
-		info.Running = true
-	}
+	info.Running = procs[exe]
 	return info
 }
 
@@ -616,8 +620,39 @@ type appsListResult struct {
 	Note string    `json:"note,omitempty"`
 }
 
-// appsList is the shared source for /api/apps and `wpurge apps`.
+// appsListTTL bounds the app-list cache: long enough that one dashboard
+// render — which fires one /api/app/icon request per card, each resolving
+// the app through findApp — shares a single enumeration, short enough that
+// a freshly quit app stops showing as running quickly. Mutations
+// (uninstalls) invalidate immediately.
+const appsListTTL = 15 * time.Second
+
+// appsList is the shared source for /api/apps and `wpurge apps`, cached
+// briefly. Building the list costs one plutil per macOS bundle plus one
+// launcher HTTP round-trip for the AppDeck sub-list; without the cache,
+// the Uninstall tab's icon burst re-paid that whole cost per icon.
 func (s *server) appsList() appsListResult {
+	s.appsListMu.Lock()
+	defer s.appsListMu.Unlock()
+	if s.appsListCache != nil && time.Since(s.appsListAt) < appsListTTL {
+		return *s.appsListCache
+	}
+	res := buildAppsList()
+	s.appsListCache = &res
+	s.appsListAt = time.Now()
+	return res
+}
+
+// invalidateAppsList drops the cache so the next reader sees the inventory
+// after an uninstall (the app list itself changed, or its Running flags).
+func (s *server) invalidateAppsList() {
+	s.appsListMu.Lock()
+	s.appsListCache = nil
+	s.appsListMu.Unlock()
+}
+
+// buildAppsList is the uncached form.
+func buildAppsList() appsListResult {
 	apps := listApps()
 	if runtime.GOOS == "windows" {
 		return appsListResult{
@@ -752,6 +787,7 @@ func (s *server) handleAppUninstall(w http.ResponseWriter, r *http.Request) {
 		failWithLog(w, appErr.code, appErr.msg, log.steps)
 		return
 	}
+	s.invalidateAppsList() // the inventory changed — the next list build reflects it
 	summary := fmt.Sprintf("%d item(s) · %s → Trash · %d failed",
 		out.entry.Files, fmtBytes(out.entry.Bytes), len(out.failures))
 	logPath := s.saveOpLog("uninstall", log.steps, summary)
@@ -958,6 +994,7 @@ func (s *server) handleAppsUninstallBatch(w http.ResponseWriter, r *http.Request
 		trashed, len(skipped), len(results)-trashed-len(skipped), fmtBytes(totalBytes))
 	summary := fmt.Sprintf("%d app(s) · %s → Trash", trashed, fmtBytes(totalBytes))
 	logPath := s.saveOpLog("batch-uninstall", log.steps, summary)
+	s.invalidateAppsList() // the inventory changed — the next list build reflects it
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "uninstalled": trashed, "bytes": totalBytes,
 		"results": results, "skipped": skipped, "log": log.steps, "logPath": logPath,
@@ -1372,13 +1409,21 @@ func errString(err error) string {
 
 var (
 	iconMu    sync.Mutex
-	iconCache = map[string][]byte{}
+	iconCache = map[string][]byte{} // nil value = known miss, don't re-run sips
 )
 
+// iconNotFound records a failed extraction so every later request for the
+// same app 404s from the cache instead of spawning sips again.
+func iconNotFound(path string) {
+	iconMu.Lock()
+	iconCache[path] = nil
+	iconMu.Unlock()
+}
+
 // handleAppIcon serves an app's icon as PNG, extracted from the bundle's
-// .icns via macOS sips. Cached per app path; 404 when nothing can be
-// extracted (the UI falls back to a glyph). No icon bytes leave the
-// machine — this is a localhost-only endpoint.
+// .icns via macOS sips. Cached per app path (including misses); 404 when
+// nothing can be extracted (the UI falls back to a glyph). No icon bytes
+// leave the machine — this is a localhost-only endpoint.
 func (s *server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 	if runtime.GOOS != "darwin" {
 		http.NotFound(w, r)
@@ -1390,7 +1435,8 @@ func (s *server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// AppDeck apps have no bundle: their icon is the manifest folder's
-	// icon.png (what AppDeck's dashboard shows).
+	// icon.png (what AppDeck's dashboard shows). Not negative-cached: the
+	// folder may be rebuilt (with an icon) while this process runs.
 	if app.Kind == "appdeck" {
 		png, err := os.ReadFile(filepath.Join(app.Path, "icon.png"))
 		if err != nil {
@@ -1405,12 +1451,17 @@ func (s *server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 	png, ok := iconCache[app.Path]
 	iconMu.Unlock()
 	if ok {
+		if png == nil {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(png)
 		return
 	}
 	d, err := readPlist(filepath.Join(app.Path, "Contents", "Info.plist"))
 	if err != nil {
+		iconNotFound(app.Path)
 		http.NotFound(w, r)
 		return
 	}
@@ -1438,6 +1489,7 @@ func (s *server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if icns == "" {
+		iconNotFound(app.Path)
 		http.NotFound(w, r)
 		return
 	}
@@ -1451,11 +1503,13 @@ func (s *server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(tmpPath)
 	if out, err := exec.Command("sips", "-s", "format", "png", "--resampleHeightWidthMax", "128", icns, "--out", tmpPath).CombinedOutput(); err != nil {
 		_ = out
+		iconNotFound(app.Path)
 		http.NotFound(w, r)
 		return
 	}
 	png, err = os.ReadFile(tmpPath)
 	if err != nil || len(png) < 8 {
+		iconNotFound(app.Path)
 		http.NotFound(w, r)
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,12 +61,13 @@ CREATE INDEX IF NOT EXISTS idx_connection_history_last_seen
     ON connection_history (last_seen DESC);
 CREATE TABLE IF NOT EXISTS destination_traffic (
     app TEXT NOT NULL,
-    remote_ip TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'external', -- external | lan | loopback
+    remote_ip TEXT NOT NULL,                -- loopback rows carry "ip:port"
     bytes_in INTEGER NOT NULL DEFAULT 0,
     bytes_out INTEGER NOT NULL DEFAULT 0,
     first_seen REAL NOT NULL,
     last_seen REAL NOT NULL,
-    PRIMARY KEY (app, remote_ip)
+    PRIMARY KEY (app, scope, remote_ip)
 );
 CREATE INDEX IF NOT EXISTS idx_destination_traffic_last_seen
     ON destination_traffic (last_seen);
@@ -200,6 +202,10 @@ func NewStore(dbPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("connection bytes migration: %w", err)
 	}
+	if err := migrateDestinationScope(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("destination scope migration: %w", err)
+	}
 	return s, nil
 }
 
@@ -242,6 +248,46 @@ func migrateConnectionBytes(db *sql.DB) error {
 		if _, err := db.Exec("ALTER TABLE connection_history ADD COLUMN " +
 			col + " INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// migrateDestinationScope rebuilds destination_traffic when it predates the
+// scope dimension (SQLite can't alter a PRIMARY KEY in place). Pre-scope
+// rows were only ever written with external, socket-attributed IPs, so the
+// copy backfills scope='external' byte-for-byte.
+func migrateDestinationScope(db *sql.DB) error {
+	hasScope, err := tableHasColumn(db, "destination_traffic", "scope")
+	if err != nil {
+		return err
+	}
+	if hasScope {
+		return nil
+	}
+	stmts := []string{
+		`ALTER TABLE destination_traffic RENAME TO destination_traffic_pre_scope`,
+		`CREATE TABLE destination_traffic (
+			app TEXT NOT NULL,
+			scope TEXT NOT NULL DEFAULT 'external',
+			remote_ip TEXT NOT NULL,
+			bytes_in INTEGER NOT NULL DEFAULT 0,
+			bytes_out INTEGER NOT NULL DEFAULT 0,
+			first_seen REAL NOT NULL,
+			last_seen REAL NOT NULL,
+			PRIMARY KEY (app, scope, remote_ip)
+		)`,
+		`INSERT INTO destination_traffic
+			(app, scope, remote_ip, bytes_in, bytes_out, first_seen, last_seen)
+		 SELECT app, 'external', remote_ip, bytes_in, bytes_out, first_seen, last_seen
+		 FROM destination_traffic_pre_scope`,
+		`DROP TABLE destination_traffic_pre_scope`,
+		`CREATE INDEX IF NOT EXISTS idx_destination_traffic_last_seen
+			ON destination_traffic (last_seen)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("%q: %w", stmt[:32], err)
 		}
 	}
 	return nil
@@ -854,21 +900,25 @@ func (s *Store) SiteLifecycles(since float64) ([]LifecycleRow, error) {
 }
 
 // DestinationDelta is one per-destination byte accumulation produced by the
-// connection poll: bytes seen on sockets belonging to (app, remote IP)
-// since the previous counter sample.
+// connection poll: bytes seen on sockets belonging to (app, scope, remote)
+// since the previous counter sample. Remote is the plain IP except for
+// loopback sockets, where it is the "ip:port" endpoint — on loopback the
+// port (which local service answered) is the only distinguishing part.
 type DestinationDelta struct {
 	App      string
+	Scope    string // ClassifyIP vocabulary: external | lan | loopback
 	RemoteIP string
 	BytesIn  int64
 	BytesOut int64
 }
 
 // DestinationTraffic is one persisted per-destination byte total. Bytes are
-// cumulative "since first recording" for the (app, IP) pair — per-socket
-// counters vanish when a socket closes, so the daemon accumulates deltas
-// into this table instead.
+// cumulative "since first recording" for the (app, scope, remote) triple —
+// per-socket counters vanish when a socket closes, so the daemon accumulates
+// deltas into this table instead.
 type DestinationTraffic struct {
 	App       string  `json:"app"`
+	Scope     string  `json:"scope,omitempty"`
 	RemoteIP  string  `json:"remote_ip"`
 	BytesIn   int64   `json:"bytes_in"`
 	BytesOut  int64   `json:"bytes_out"`
@@ -878,10 +928,13 @@ type DestinationTraffic struct {
 
 // DestinationSpan aggregates one (app, remote endpoint) group of connection
 // lifecycles out of the history: how many connections were observed, for how
-// long in total, and how many are still open.
+// long in total, and how many are still open. Local rides along (not part
+// of the grouping) so loopback spans can be keyed by their service port —
+// see loopbackDestKey.
 type DestinationSpan struct {
 	App         string
 	Remote      string
+	Local       string `json:"-"`
 	Connections int64
 	Open        int64
 	Seconds     float64
@@ -941,16 +994,20 @@ func (s *Store) AddUsageDaily(deltas []UsageDailyDelta) error {
 	return tx.Commit()
 }
 
-// UsageDailyTrend sums the per-process ('app') rollup per day over the
-// inclusive local-day range — the once-counted byte source for the daily
-// trend chart.
-func (s *Store) UsageDailyTrend(sinceDay, untilDay string) ([]UsageDailyRow, error) {
+// UsageDailyTrend sums one rollup kind per day over the inclusive local-day
+// range — the once-counted byte source for the daily trend chart. kind is
+// 'app' (per-process totals, every scope) or one of the scoped per-app kinds
+// ('app_external', 'app_lan', 'app_loopback') written alongside it.
+func (s *Store) UsageDailyTrend(sinceDay, untilDay, kind string) ([]UsageDailyRow, error) {
+	if kind == "" {
+		kind = "app"
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(
 		`SELECT day, SUM(bytes_in), SUM(bytes_out) FROM usage_daily
-		 WHERE kind = 'app' AND day >= ? AND day <= ?
-		 GROUP BY day ORDER BY day ASC`, sinceDay, untilDay)
+		 WHERE kind = ? AND day >= ? AND day <= ?
+		 GROUP BY day ORDER BY day ASC`, kind, sinceDay, untilDay)
 	if err != nil {
 		return nil, err
 	}
@@ -1062,37 +1119,89 @@ type ProtoSpan struct {
 	BytesOut    int64   `json:"bytes_out"`
 }
 
-// ProtoSpans aggregates external connection lifecycles by protocol over the
-// window (connection_history rows still visible at `since`).
-func (s *Store) ProtoSpans(since float64) ([]ProtoSpan, error) {
+// ProtoSpans aggregates connection lifecycles by protocol over the window
+// (rows still visible at `since`). scope filters like DestinationSpans:
+// "external" keeps history's scope='external' rows, "lan"/"loopback" re-splits
+// the collapsed scope='internal' rows by the remote IP's ClassifyIP class,
+// and "" keeps everything. Bytes are the per-socket counters — TCP-heavy,
+// since UDP sockets often have no observable counters.
+func (s *Store) ProtoSpans(since float64, scope string) ([]ProtoSpan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT COALESCE(NULLIF(proto, ''), '?'), COUNT(*),
-		        SUM(COALESCE(ended_at, last_seen) - started_at),
-		        SUM(bytes_in), SUM(bytes_out)
-		 FROM connection_history
-		 WHERE scope = 'external' AND last_seen >= ?
-		 GROUP BY 1 ORDER BY 4 + 5 DESC`, since)
+	// group by (proto, remote) so the fine-grained lenses can re-split the
+	// collapsed internal rows before the per-proto merge
+	query := `SELECT COALESCE(NULLIF(proto, ''), '?'), COALESCE(remote, ''), COUNT(*),
+	        SUM(COALESCE(ended_at, last_seen) - started_at),
+	        SUM(bytes_in), SUM(bytes_out)
+	 FROM connection_history
+	 WHERE last_seen >= ?`
+	args := []any{since}
+	switch scope {
+	case "":
+	case "external":
+		query += " AND scope = 'external'"
+	case "lan", "loopback":
+		query += " AND scope = 'internal'"
+	default:
+		return nil, fmt.Errorf("unknown scope %q", scope)
+	}
+	query += " GROUP BY 1, 2"
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ProtoSpan
+	byProto := map[string]*ProtoSpan{}
+	var order []string
 	for rows.Next() {
-		var p ProtoSpan
-		if err := rows.Scan(&p.Proto, &p.Connections, &p.Seconds,
-			&p.BytesIn, &p.BytesOut); err != nil {
+		var proto, remote string
+		var connections, bytesIn, bytesOut int64
+		var seconds float64
+		if err := rows.Scan(&proto, &remote, &connections, &seconds,
+			&bytesIn, &bytesOut); err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		// re-split the collapsed "internal" rows when a fine-grained lens
+		// asked for one half of them
+		if scope == "lan" || scope == "loopback" {
+			if ip, _, err := splitEndpoint(remote); err != nil ||
+				ClassifyIP(ip) != scope {
+				continue
+			}
+		}
+		agg := byProto[proto]
+		if agg == nil {
+			agg = &ProtoSpan{Proto: proto}
+			byProto[proto] = agg
+			order = append(order, proto)
+		}
+		agg.Connections += connections
+		agg.Seconds += seconds
+		agg.BytesIn += bytesIn
+		agg.BytesOut += bytesOut
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ProtoSpan, 0, len(order))
+	for _, proto := range order {
+		span := byProto[proto]
+		if span.Seconds < 0 {
+			span.Seconds = 0
+		}
+		out = append(out, *span)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].BytesIn+out[i].BytesOut > out[j].BytesIn+out[j].BytesOut
+	})
+	return out, nil
 }
 
 // AddDestinationBytes accumulates per-destination byte deltas (UPSERT).
 // first_seen is set on insert and never updated, so the row brackets the
-// whole recording window for that destination.
+// whole recording window for that destination. Rows without a scope are
+// external: the callers that predate the scope dimension measured exactly
+// that.
 func (s *Store) AddDestinationBytes(deltas []DestinationDelta, ts float64) error {
 	if len(deltas) == 0 {
 		return nil
@@ -1111,14 +1220,19 @@ func (s *Store) AddDestinationBytes(deltas []DestinationDelta, ts float64) error
 		if app == "" {
 			app = "Unknown"
 		}
+		scope := d.Scope
+		if scope == "" {
+			scope = "external"
+		}
 		if _, err := tx.Exec(
-			`INSERT INTO destination_traffic (app, remote_ip, bytes_in, bytes_out, first_seen, last_seen)
-			 VALUES (?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(app, remote_ip) DO UPDATE SET
+			`INSERT INTO destination_traffic
+				(app, scope, remote_ip, bytes_in, bytes_out, first_seen, last_seen)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(app, scope, remote_ip) DO UPDATE SET
 			     bytes_in = bytes_in + excluded.bytes_in,
 			     bytes_out = bytes_out + excluded.bytes_out,
 			     last_seen = excluded.last_seen`,
-			app, d.RemoteIP, d.BytesIn, d.BytesOut, ts, ts); err != nil {
+			app, scope, d.RemoteIP, d.BytesIn, d.BytesOut, ts, ts); err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -1127,12 +1241,18 @@ func (s *Store) AddDestinationBytes(deltas []DestinationDelta, ts float64) error
 }
 
 // DestinationBytes returns per-destination byte totals touched since ts.
-func (s *Store) DestinationBytes(since float64) ([]DestinationTraffic, error) {
+// scope filters the ClassifyIP vocabulary ("" = all scopes).
+func (s *Store) DestinationBytes(since float64, scope string) ([]DestinationTraffic, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT app, remote_ip, bytes_in, bytes_out, first_seen, last_seen
-		 FROM destination_traffic WHERE last_seen >= ?`, since)
+	query := `SELECT app, scope, remote_ip, bytes_in, bytes_out, first_seen, last_seen
+		 FROM destination_traffic WHERE last_seen >= ?`
+	args := []any{since}
+	if scope != "" {
+		query += " AND scope = ?"
+		args = append(args, scope)
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1140,11 +1260,11 @@ func (s *Store) DestinationBytes(since float64) ([]DestinationTraffic, error) {
 	var out []DestinationTraffic
 	for rows.Next() {
 		var t DestinationTraffic
-		var app, ip sql.NullString
-		if err := rows.Scan(&app, &ip, &t.BytesIn, &t.BytesOut, &t.FirstSeen, &t.LastSeen); err != nil {
+		var app, ip, sc sql.NullString
+		if err := rows.Scan(&app, &sc, &ip, &t.BytesIn, &t.BytesOut, &t.FirstSeen, &t.LastSeen); err != nil {
 			return nil, err
 		}
-		t.App, t.RemoteIP = app.String, ip.String
+		t.App, t.RemoteIP, t.Scope = app.String, ip.String, sc.String
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -1207,20 +1327,34 @@ func (s *Store) AppTraffic(since float64) ([]DestinationTraffic, error) {
 	return out, rows.Err()
 }
 
-// DestinationSpans groups external connection lifecycles by (app, remote
-// endpoint). Seconds sums each lifecycle's duration (started_at ->
-// ended/last seen); Open counts lifecycles not yet closed.
-func (s *Store) DestinationSpans(since float64) ([]DestinationSpan, error) {
+// DestinationSpans groups connection lifecycles by (app, remote endpoint).
+// Seconds sums each lifecycle's duration (started_at -> ended/last seen);
+// Open counts lifecycles not yet closed. scope filters on the history
+// table's collapsed vocabulary: "external" keeps scope='external' rows,
+// "lan"/"loopback" keep scope='internal' rows re-split by the remote IP's
+// ClassifyIP class (history never stored the fine-grained value), and ""
+// keeps everything.
+func (s *Store) DestinationSpans(since float64, scope string) ([]DestinationSpan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		`SELECT app, remote, COUNT(*),
-		        SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END),
-		        SUM(COALESCE(ended_at, last_seen) - started_at),
-		        MAX(last_seen)
-		 FROM connection_history
-		 WHERE scope = 'external' AND last_seen >= ?
-		 GROUP BY app, remote`, since)
+	query := `SELECT app, remote, MIN(local), COUNT(*),
+	        SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END),
+	        SUM(COALESCE(ended_at, last_seen) - started_at),
+	        MAX(last_seen)
+	 FROM connection_history
+	 WHERE last_seen >= ?`
+	args := []any{since}
+	switch scope {
+	case "":
+	case "external":
+		query += " AND scope = 'external'"
+	case "lan", "loopback":
+		query += " AND scope = 'internal'"
+	default:
+		return nil, fmt.Errorf("unknown scope %q", scope)
+	}
+	query += " GROUP BY app, remote"
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1228,14 +1362,22 @@ func (s *Store) DestinationSpans(since float64) ([]DestinationSpan, error) {
 	var out []DestinationSpan
 	for rows.Next() {
 		var span DestinationSpan
-		var app, remote sql.NullString
-		if err := rows.Scan(&app, &remote, &span.Connections,
+		var app, remote, local sql.NullString
+		if err := rows.Scan(&app, &remote, &local, &span.Connections,
 			&span.Open, &span.Seconds, &span.LastSeen); err != nil {
 			return nil, err
 		}
-		span.App, span.Remote = app.String, remote.String
+		span.App, span.Remote, span.Local = app.String, remote.String, local.String
 		if span.Seconds < 0 {
 			span.Seconds = 0
+		}
+		// re-split the collapsed "internal" rows when a fine-grained lens
+		// asked for one half of them
+		if scope == "lan" || scope == "loopback" {
+			if ip, _, err := splitEndpoint(span.Remote); err != nil ||
+				ClassifyIP(ip) != scope {
+				continue
+			}
 		}
 		out = append(out, span)
 	}

@@ -65,6 +65,8 @@ const state = {
   sortHistorySub: { col: "last_seen", dir: -1 }, // observations inside a process group
   tableVisibility: {},
   dashboardLayout: null,
+  layoutEditing: false,      // dashboard "Edit layout" toggle (session-only)
+  reportEditing: false,      // report "Edit layout" toggle (session-only)
   mainView: "dashboard",     // header switcher tab: dashboard|tables|system|report
   trafficTotals: null,
   trafficHistory: [],  // last chart sample set (redrawn on resize/hover)
@@ -290,7 +292,7 @@ function addClearFiltersButton(holder, onClear) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "purge-btn clear-filters-btn";
-  button.textContent = "Clear filters";
+  button.textContent = "Clear";
   button.title = "clear filters without changing the selected time range";
   button.addEventListener("click", onClear);
   holder.append(button);
@@ -577,10 +579,11 @@ function applyPanelDisplay() {
 }
 
 /* Panel widths are column spans on the 12-column grid (1–12): the select
-   offers named presets and the corner resize handle can set any span, which
-   the select then shows as a dynamic "Custom" option. Widths saved by older
-   builds as "full"/"half"/"third" map to the 12/6/4 spans. */
-const WIDTH_PRESETS = [[12, "Full"], [8, "Two-thirds"], [6, "Half"], [4, "Third"], [3, "Quarter"]];
+   offers the Full/Half/Third presets and the corner resize handle can set
+   any span, which the select then shows as a dynamic "Custom" option.
+   Widths saved by older builds as "full"/"half"/"third" map to the
+   12/6/4 spans. */
+const WIDTH_PRESETS = [[12, "Full"], [6, "Half"], [4, "Third"]];
 const LEGACY_WIDTHS = { full: 12, half: 6, third: 4 };
 
 function clampSpan(span) {
@@ -668,8 +671,6 @@ async function saveDashboardLayout() {
     heights: Object.fromEntries(panels.filter((panel) => panel.dataset.layoutHeight)
       .map((panel) => [panel.id, Number(panel.dataset.layoutHeight)])),
     locked: state.dashboardLayout?.locked === true,
-    panel_locks: Object.fromEntries(panels.map((panel) =>
-      [panel.id, panel.dataset.layoutLocked === "true"])),
     collapsed: Object.fromEntries(panels.map((panel) =>
       [panel.id, panel.classList.contains("panel-collapsed")])),
   };
@@ -720,29 +721,15 @@ function applyDashboardLayout(layout) {
   state.dashboardLayout = {
     ...layout,
     locked: layout.locked === true,
-    panel_locks: layout.panel_locks || {},
   };
   $("layout-lock-all").textContent = layout.locked ? "Unlock layout" : "Lock layout";
   $("layout-lock-all").setAttribute("aria-pressed", String(layout.locked === true));
+  // the dashboard-wide lock is the only protection: it wins over edit mode
+  // and keeps the toggle dark until the layout is unlocked again
+  if (state.dashboardLayout.locked) state.layoutEditing = false;
+  $("layout-edit-toggle").disabled = state.dashboardLayout.locked;
+  setLayoutEditing(container);
   for (const panel of validPanels) {
-    panel.dataset.layoutLocked = String(layout.panel_locks?.[panel.id] === true);
-    const controls = panel.querySelector(".layout-controls");
-    if (controls) {
-      controls.querySelectorAll("button, select").forEach((control) => {
-        control.disabled = layout.locked === true || panel.dataset.layoutLocked === "true";
-      });
-      const lock = controls.querySelector(".panel-lock");
-      if (lock) {
-        lock.textContent = panel.dataset.layoutLocked === "true" ? "Unlock" : "Lock";
-        lock.setAttribute("aria-pressed", panel.dataset.layoutLocked);
-        lock.disabled = layout.locked === true;
-      }
-    }
-    const handle = panel.querySelector(".panel-resize-handle");
-    if (handle) {
-      handle.hidden = layout.locked === true || panel.dataset.layoutLocked === "true";
-      handle.setAttribute("aria-disabled", String(handle.hidden));
-    }
     setPanelCollapsed(panel, layout.collapsed?.[panel.id] === true);
   }
 }
@@ -775,25 +762,42 @@ function setPanelCollapsed(panel, collapsed) {
   if (button) button.setAttribute("aria-expanded", String(!collapsed));
 }
 
+/* Edit layout mode: one toolbar toggle per view (dashboard and report), the
+   single replacement for the old per-panel Move button, arrows and Layout
+   menu. While editing, each panel shows its drag grip, width choice and
+   corner resize handle; outside edit mode all of that hides. The toolbar
+   lock stays the real protection — it disables the toggle, and locking
+   while editing drops out of edit mode (see applyDashboardLayout). */
+function setLayoutEditing(container) {
+  const dashboard = container.id === "dashboard-layout";
+  const editing = dashboard ? state.layoutEditing === true : state.reportEditing === true;
+  const locked = dashboard ? layoutLocked() : reportLayoutLocked();
+  container.classList.toggle("layout-editing", editing && !locked);
+  const button = $(dashboard ? "layout-edit-toggle" : "report-edit-toggle");
+  button.setAttribute("aria-pressed", String(editing === true));
+  button.textContent = editing ? "Done editing" : "Edit layout";
+  for (const handle of container.querySelectorAll(".panel-resize-handle")) {
+    handle.hidden = !editing || locked;
+  }
+}
+
 function setupDashboardLayoutControls() {
   const container = $("dashboard-layout");
   for (const panel of container.querySelectorAll(":scope > .panel")) {
     const head = panel.querySelector(".panel-head");
     if (!head) continue;
     setupPanelCollapse(panel, head);
+    // edit-mode-only controls, pinned right in the head: a drag grip to
+    // rearrange and a width choice (CSS shows them only while the container
+    // carries .layout-editing)
     const controls = document.createElement("div");
     controls.className = "layout-controls";
     controls.innerHTML = `<button type="button" class="layout-drag" draggable="true" ` +
-      `title="Drag to rearrange panel" aria-label="Drag to rearrange panel">Move</button>` +
-      `<button type="button" class="layout-step" data-step="left" title="Move left">←</button>` +
-      `<button type="button" class="layout-step" data-step="right" title="Move right">→</button>` +
-      `<button type="button" class="layout-step" data-step="up" title="Move up">↑</button>` +
-      `<button type="button" class="layout-step" data-step="down" title="Move down">↓</button>` +
+      `title="Drag to rearrange panel" aria-label="Drag to rearrange panel">⠿</button>` +
       `<select class="filter panel-width" title="panel width">` +
       WIDTH_PRESETS.map(([span, label]) =>
         `<option value="${span}">${label}</option>`).join("") +
-      `</select>` +
-      `<button type="button" class="panel-lock" aria-pressed="false" title="lock this panel arrangement">Lock</button>`;
+      `</select>`;
     head.append(controls);
     const select = controls.querySelector("select");
     syncWidthSelect(panel);
@@ -801,23 +805,14 @@ function setupDashboardLayoutControls() {
       applyPanelWidth(panel, Number(select.value));
       saveDashboardLayout();
     });
-    controls.querySelectorAll(".layout-step").forEach((button) => {
-      button.addEventListener("click", () => movePanel(panel, button.dataset.step));
-    });
-    controls.querySelector(".panel-lock").addEventListener("click", () => {
-      state.dashboardLayout = state.dashboardLayout || {};
-      state.dashboardLayout.panel_locks = state.dashboardLayout.panel_locks || {};
-      state.dashboardLayout.panel_locks[panel.id] = !panelLocked(panel);
-      applyDashboardLayout(state.dashboardLayout || {});
-      saveDashboardLayout();
-    });
     const handle = document.createElement("div");
     handle.className = "panel-resize-handle";
+    handle.hidden = true;   // setLayoutEditing reveals it in edit mode
     setupPanelResize(panel, handle, saveDashboardLayout);
     panel.append(handle);
     const drag = controls.querySelector(".layout-drag");
     drag.addEventListener("dragstart", (event) => {
-      if (layoutLocked() || panelLocked(panel)) {
+      if (layoutLocked()) {
         event.preventDefault();
         return;
       }
@@ -833,8 +828,7 @@ function setupDashboardLayoutControls() {
     panel.addEventListener("drop", (event) => {
       event.preventDefault();
       const dragged = byPanelId(event.dataTransfer.getData("text/plain"));
-      if (!dragged || dragged === panel || layoutLocked() ||
-          panelLocked(dragged) || panelLocked(panel)) return;
+      if (!dragged || dragged === panel || layoutLocked()) return;
       const rect = panel.getBoundingClientRect();
       const horizontal = Math.abs(event.clientX - (rect.left + rect.width / 2)) >
         Math.abs(event.clientY - (rect.top + rect.height / 2));
@@ -853,35 +847,6 @@ function setupDashboardLayoutControls() {
 
 function layoutLocked() {
   return state.dashboardLayout?.locked === true;
-}
-
-function panelLocked(panel) {
-  return panel?.dataset.layoutLocked === "true";
-}
-
-function movePanel(panel, direction) {
-  if (layoutLocked() || panelLocked(panel)) return;
-  const container = $("dashboard-layout");
-  // Reorder within the active tab: panels on other tabs keep their slots in
-  // the saved flat order (each tab shows its panels in that relative order).
-  const view = PANEL_VIEWS[state.mainView];
-  const panels = [...container.querySelectorAll(":scope > .panel")]
-    .filter((item) => !view || view.includes(item.id));
-  const index = panels.indexOf(panel);
-  // Every step is one panel position. The dashboard is a 12-column grid with
-  // mixed panel widths (full/half/third), so "one row" has no fixed size in
-  // DOM order — a ±2 jump just skipped a panel. Up/down reorder by one; only
-  // left/right additionally pair the two panels at half width.
-  const offset = direction === "left" || direction === "up" ? -1 : 1;
-  const targetIndex = Math.max(0, Math.min(panels.length - 1, index + offset));
-  const target = panels[targetIndex];
-  if (!target || target === panel || panelLocked(target)) return;
-  if (direction === "left" || direction === "right") {
-    for (const item of [panel, target]) applyPanelWidth(item, 6);
-  }
-  // up/left lands the panel before its neighbour, down/right after it
-  reorderPanelInOrder(panel, target, offset < 0);
-  saveDashboardLayout();
 }
 
 /* Move `panel` to sit before/after `target` inside the active tab's panel
@@ -925,8 +890,16 @@ async function loadDashboardLayout() {
 $("layout-lock-all").addEventListener("click", () => {
   state.dashboardLayout = state.dashboardLayout || defaultDashboardLayout();
   state.dashboardLayout.locked = !state.dashboardLayout.locked;
+  // locking protects the arrangement, so it also leaves edit mode
+  if (state.dashboardLayout.locked) state.layoutEditing = false;
   applyDashboardLayout(state.dashboardLayout);
   saveDashboardLayout();
+});
+
+$("layout-edit-toggle").addEventListener("click", () => {
+  if (layoutLocked()) return;   // the global lock guards the arrangement
+  state.layoutEditing = !state.layoutEditing;
+  setLayoutEditing($("dashboard-layout"));
 });
 
 $("layout-default").addEventListener("click", () => {
@@ -952,7 +925,6 @@ function defaultDashboardLayout() {
     widths,
     heights: { "connection-summary-panel": 461 },
     locked: false,
-    panel_locks: Object.fromEntries(Object.keys(VISIBILITY_LABELS).map((id) => [id, false])),
     collapsed: Object.fromEntries(Object.keys(VISIBILITY_LABELS).map((id) => [id, false])),
   };
 }
@@ -1624,6 +1596,7 @@ $("clear-geo-countries-filters").addEventListener("click", () => {
   renderGeoCountries();
 });
 $("filter-sites").addEventListener("input", renderSites);
+$("scope-dest").addEventListener("change", loadDestinations);
 $("sites-group").addEventListener("change", () => {
   const value = $("sites-group").value;
   state.sitesGroupBy =
@@ -1757,12 +1730,14 @@ function refreshLiveCityOptions() {
 async function loadDestinations() {
   const requestId = ++state.destinationsRequest;
   try {
-    const data = await getJSON("/api/destinations");
+    const scope = $("scope-dest").value;
+    const data = await getJSON(`/api/destinations?scope=${encodeURIComponent(scope)}`);
     if (requestId !== state.destinationsRequest) return;
     state.destinations = {
       countries: data.countries || [],
       sites: data.sites || [],
       apps: data.apps || [],
+      scope: data.scope ?? scope,
     };
     refreshGeoCountriesCountryOptions();
     refreshGeoCountriesAppOptions();
@@ -2231,6 +2206,7 @@ function renderSites() {
         ips: (app.sites || []).reduce((n, s) => n + (s.ips || 0), 0),
         connections: app.connections, open: app.open, seconds: app.seconds,
         bytes_in: app.bytes_in, bytes_out: app.bytes_out,
+        bytes_in_local: app.bytes_in_local, bytes_out_local: app.bytes_out_local,
         last_seen: app.last_seen, sites: app.sites || [],
       };
       groups.push({
@@ -2256,9 +2232,19 @@ function renderSites() {
         `title="${expanded ? "Hide" : "Show"} ${isSite ? "IPs" : "sites"}" ` +
         `aria-label="${expanded ? "Hide" : "Show"} ${isSite ? "IPs" : "sites"}">` +
         `${expanded ? "−" : "+"}</button>`;
+      // on the All lens the app bytes are process totals (include local
+      // traffic) — show the loopback+LAN share so the headline can't be
+      // mistaken for internet usage; scoped lenses are socket-attributed
+      const scoped = !!state.destinations.scope;
       const bytesTitle = isSite
         ? 'title="per-socket TCP counters"'
-        : 'title="per-process totals (TCP+UDP) — includes traffic the site rows can\'t attribute"';
+        : scoped
+          ? 'title="per-socket TCP counters (scoped lens)"'
+          : 'title="per-process totals (TCP+UDP) — includes local loopback/LAN traffic; the +local suffix shows that share"';
+      const localSuffix = (inOut) => {
+        if (scoped || inOut <= 0) return "";
+        return ` <span class="dim">+${esc(fmtBytes(inOut))} local</span>`;
+      };
       const summaryRow = `<tr class="connection-process-row">` +
         `<td class="connection-app-cell">${expandButton}${name}</td>` +
         secondCell +
@@ -2266,7 +2252,7 @@ function renderSites() {
         `<td>${summary.connections || 0}</td>` +
         `<td>${activeCellHTML(summary.open)}</td>` +
         `<td class="dim" title="summed across connection lifecycles">${fmtDuration(summary.seconds || 0)}</td>` +
-        `<td class="mono" ${bytesTitle}>${bytesCellHTML(summary.bytes_in)}</td>` +
+        `<td class="mono" ${bytesTitle}>${bytesCellHTML(summary.bytes_in)}${localSuffix((summary.bytes_in_local || 0) + (summary.bytes_out_local || 0))}</td>` +
         `<td class="mono" ${bytesTitle}>${bytesCellHTML(summary.bytes_out)}</td>` +
         `<td class="dim">${lastSeenCellHTML(summary.last_seen)}</td></tr>`;
 
@@ -2354,7 +2340,7 @@ function liveConnRowHTML(connection) {
     `<td>${esc(connection.pid ?? "—")}</td><td>${esc(connection.user || "—")}</td>` +
     `<td>${esc(String(connection.proto || "—").toUpperCase())}</td>` +
     `<td class="mono">${esc(remote || "—")} ` +
-      `<span class="scope scope-${esc(connection.scope || "other")}">${esc(connectionScope(connection))}</span>${freshBadge(connection.dest_first_seen)}</td>` +
+      `<span class="scope scope-${esc(connection.scope || "other")}">${esc(connection.scope === "lan" || connection.scope === "loopback" ? connection.scope : connectionScope(connection))}</span>${freshBadge(connection.dest_first_seen)}</td>` +
     `<td class="dim">${esc(connection.service || "")}` +
     `${connection.host ? ` · ${esc(connection.host)}` :
       connection.geo_reverse ? ` · ${esc(connection.geo_reverse)}` :
@@ -2391,7 +2377,11 @@ function renderLiveConnections() {
   const stateSel = multiFilters["state-live-conns"].checked;
   const rows = (state.liveConnections || []).filter((connection) => {
     if (appSel.size && !appSel.has(connection.app)) return false;
-    if (scope && connectionScope(connection) !== scope) return false;
+    // "lan"/"loopback" match the raw ClassifyIP scope; "internal" keeps the
+    // collapsed meaning (either of the two)
+    if (scope && (scope === "internal"
+        ? connectionScope(connection) !== "internal"
+        : connection.scope !== scope)) return false;
     if (geoSel.size &&
         !(connection.geo_cc ? geoSel.has(connection.geo_cc)
                             : geoSel.has(liveNoGeo))) {
@@ -2636,7 +2626,8 @@ function fmtClock(ts) {
 function chartGeometry(hist) {
   const cv = $("chart");
   const w = cv.clientWidth, h = CHART_HEIGHT;
-  const max = Math.max(...hist.map((p) => Math.max(p.in, p.out)), 1);
+  const max = Math.max(...hist.map((p) =>
+    Math.max(p.in, p.out, p.local_in || 0, p.local_out || 0)), 1);
   const X = (i) => chartPad.l + (i / Math.max(1, hist.length - 1)) * (w - chartPad.l - chartPad.r);
   const Y = (v) => h - chartPad.b - (v / max) * (h - chartPad.t - chartPad.b);
   return { cv, w, h, max, X, Y };
@@ -2692,6 +2683,22 @@ function drawChart(hist, hoverIndex = -1) {
   };
   series("in", accent);
   series("out", green);
+  // loopback series: dashed thin lines, only when the platform reports it
+  const hasLocal = hist.some((p) => (p.local_in || 0) > 0 || (p.local_out || 0) > 0);
+  if (hasLocal) {
+    const dim = styles.getPropertyValue("--dim").trim();
+    g.save();
+    g.setLineDash([4, 4]);
+    g.lineWidth = 1;
+    g.strokeStyle = dim;
+    for (const key of ["local_in", "local_out"]) {
+      g.beginPath();
+      hist.forEach((p, i) => i ? g.lineTo(X(i), Y(p[key] || 0))
+                              : g.moveTo(X(0), Y(p[key] || 0)));
+      g.stroke();
+    }
+    g.restore();
+  }
   // hover crosshair + sample points
   if (hoverIndex >= 0 && hoverIndex < hist.length) {
     g.strokeStyle = styles.getPropertyValue("--dim").trim();
@@ -2710,6 +2717,10 @@ function drawChart(hist, hoverIndex = -1) {
   }
   g.textAlign = "left"; g.fillStyle = accent; g.fillText("↓ in", chartPad.l + 4, chartPad.t + 8);
   g.fillStyle = green; g.fillText("↑ out", chartPad.l + 44, chartPad.t + 8);
+  if (hasLocal) {
+    g.fillStyle = styles.getPropertyValue("--dim").trim();
+    g.fillText("local (dashed)", chartPad.l + 86, chartPad.t + 8);
+  }
 }
 
 // hover tooltip: crosshair on canvas, values in a floating chip
@@ -2734,7 +2745,10 @@ chartCanvas.addEventListener("pointermove", (event) => {
   const point = hist[index];
   chartTooltip.innerHTML = `<b>${fmtClock(point.ts)}</b>` +
     ` <span style="color:var(--accent)">↓ ${esc(fmtRate(point.in))}</span>` +
-    ` <span style="color:var(--green)">↑ ${esc(fmtRate(point.out))}</span>`;
+    ` <span style="color:var(--green)">↑ ${esc(fmtRate(point.out))}</span>` +
+    ((point.local_in || 0) > 0 || (point.local_out || 0) > 0
+      ? ` <span style="color:var(--dim)">local ${esc(fmtRate((point.local_in || 0) + (point.local_out || 0)))}</span>`
+      : "");
   chartTooltip.hidden = false;
   const { cv, X, Y } = chartGeometry(hist);
   const half = chartTooltip.offsetWidth / 2;
@@ -3953,10 +3967,12 @@ async function loadViewPref() {
 }
 
 // reportParams builds the /api/report query for the selected period:
-// hour presets, day presets, or the custom from/to range. Returns null
-// while a custom range is half-picked.
+// hour presets, day presets, or the custom from/to range — plus the network
+// scope lens shared by the report's network sections. Returns null while a
+// custom range is half-picked.
 function reportParams() {
   const p = new URLSearchParams();
+  p.set("scope", $("report-scope").value);
   if (state.reportHours > 0) {
     p.set("hours", String(state.reportHours));
     return p;
@@ -4017,7 +4033,9 @@ function renderReport(d) {
   }
   const cov = d.first_event
     ? ` · app switches ${fmtTime(d.first_event)} &rarr; ${fmtTime(d.last_event)}` : "";
-  $("report-window").innerHTML = win + cov;
+  const scopeLabel = { external: "internet", lan: "LAN", loopback: "loopback" }[d.scope];
+  $("report-window").innerHTML = win +
+    (scopeLabel ? ` · <span class="dim">${scopeLabel} only</span>` : "") + cov;
   renderScreenTime(d.screen_time);
   renderSiteTime(d);
   renderUsage(d);
@@ -4537,9 +4555,10 @@ function renderProtos(protos) {
     });
 }
 
-/* ---- report panel arrangement (mirrors the dashboard's Move/width/Lock
-   controls: drag, ←→↑↓ steps, full/half/third width, per-panel and global
-   locks, collapse, height handles — persisted server-side) ---------------- */
+/* ---- report panel arrangement (mirrors the dashboard's Edit layout mode:
+   one toolbar toggle shows each panel's drag grip and width choice, the
+   corner handle resizes, collapse persists, all protected by the global
+   lock — persisted server-side) ------------------------------------------ */
 
 const REPORT_PANEL_IDS = ["report-screen-panel", "report-protos-panel",
   "report-sites-panel", "report-usage-panel", "report-byapp-panel"];
@@ -4553,17 +4572,12 @@ function defaultReportLayout() {
   return {
     order: [...REPORT_PANEL_IDS], widths, heights: {},
     locked: false,
-    panel_locks: Object.fromEntries(REPORT_PANEL_IDS.map((id) => [id, false])),
     collapsed: Object.fromEntries(REPORT_PANEL_IDS.map((id) => [id, false])),
   };
 }
 
 function reportLayoutLocked() {
   return state.reportLayout?.locked === true;
-}
-
-function reportPanelLocked(panel) {
-  return panel?.dataset.layoutLocked === "true";
 }
 
 function applyReportLayout(layout) {
@@ -4595,35 +4609,21 @@ function applyReportLayout(layout) {
   state.reportLayout = {
     ...layout,
     locked: layout.locked === true,
-    panel_locks: layout.panel_locks || {},
   };
+  // the report-wide lock is the only protection: it wins over edit mode and
+  // keeps the toggle dark until the layout is unlocked again
+  if (state.reportLayout.locked) state.reportEditing = false;
   const lockAll = $("report-lock-all");
   if (lockAll) {
     lockAll.textContent = layout.locked ? "Unlock layout" : "Lock layout";
     lockAll.setAttribute("aria-pressed", String(layout.locked === true));
   }
+  const editToggle = $("report-edit-toggle");
+  if (editToggle) editToggle.disabled = state.reportLayout.locked;
+  setLayoutEditing($("report-view"));
   for (const panel of validPanels) {
-    panel.dataset.layoutLocked = String(layout.panel_locks?.[panel.id] === true);
     setPanelCollapsed(panel, layout.collapsed?.[panel.id] === true);
     syncWidthSelect(panel);
-    // disabled controls + hidden handle mirror the dashboard's lock handling
-    const controls = panel.querySelector(".layout-controls");
-    if (controls) {
-      controls.querySelectorAll("button, select").forEach((control) => {
-        control.disabled = layout.locked === true || panel.dataset.layoutLocked === "true";
-      });
-      const lock = controls.querySelector(".panel-lock");
-      if (lock) {
-        lock.textContent = panel.dataset.layoutLocked === "true" ? "Unlock" : "Lock";
-        lock.setAttribute("aria-pressed", panel.dataset.layoutLocked);
-        lock.disabled = layout.locked === true;
-      }
-    }
-    const handle = panel.querySelector(".panel-resize-handle");
-    if (handle) {
-      handle.hidden = layout.locked === true || panel.dataset.layoutLocked === "true";
-      handle.setAttribute("aria-disabled", String(handle.hidden));
-    }
   }
 }
 
@@ -4664,26 +4664,6 @@ async function loadReportLayout() {
   }
 }
 
-function moveReportPanel(panel, direction) {
-  if (reportLayoutLocked() || reportPanelLocked(panel)) return;
-  const container = $("report-view");
-  const panels = reportPanelsInDom();
-  const index = panels.indexOf(panel);
-  // one position per step; left/right additionally pairs the neighbours at
-  // half width so two tables land side by side (dashboard behaviour)
-  const offset = direction === "left" || direction === "up" ? -1 : 1;
-  const targetIndex = Math.max(0, Math.min(panels.length - 1, index + offset));
-  const target = panels[targetIndex];
-  if (!target || target === panel || reportPanelLocked(target)) return;
-  if (direction === "left" || direction === "right") {
-    for (const item of [panel, target]) applyPanelWidth(item, 6);
-  }
-  panels.splice(index, 1);
-  panels.splice(targetIndex, 0, panel);
-  panels.forEach((item) => container.append(item));
-  saveReportLayout();
-}
-
 function setReportPanelCollapsed(panel, collapsed) {
   panel.classList.toggle("panel-collapsed", collapsed);
   const button = panel.querySelector(".panel-collapse");
@@ -4691,6 +4671,7 @@ function setReportPanelCollapsed(panel, collapsed) {
 }
 
 function setupReportLayoutControls() {
+  const container = $("report-view");
   for (const panel of reportPanelsInDom()) {
     const head = panel.querySelector(".panel-head");
     if (!head || head.querySelector(".layout-controls")) continue;
@@ -4714,19 +4695,16 @@ function setupReportLayoutControls() {
       });
       title.prepend(button);
     }
+    // edit-mode-only controls, pinned right in the head: drag grip + width
+    // choice (CSS shows them only while the container carries .layout-editing)
     const controls = document.createElement("div");
     controls.className = "layout-controls";
     controls.innerHTML = `<button type="button" class="layout-drag" draggable="true" ` +
-      `title="Drag to rearrange panel" aria-label="Drag to rearrange panel">Move</button>` +
-      `<button type="button" class="layout-step" data-step="left" title="Move left">←</button>` +
-      `<button type="button" class="layout-step" data-step="right" title="Move right">→</button>` +
-      `<button type="button" class="layout-step" data-step="up" title="Move up">↑</button>` +
-      `<button type="button" class="layout-step" data-step="down" title="Move down">↓</button>` +
-      `<select class="filter panel-width" title="panel width">` +
+      `title="Drag to rearrange section" aria-label="Drag to rearrange section">⠿</button>` +
+      `<select class="filter panel-width" title="section width">` +
       WIDTH_PRESETS.map(([span, label]) =>
         `<option value="${span}">${label}</option>`).join("") +
-      `</select>` +
-      `<button type="button" class="panel-lock" aria-pressed="false" title="lock this panel arrangement">Lock</button>`;
+      `</select>`;
     head.append(controls);
     const select = controls.querySelector("select");
     syncWidthSelect(panel);
@@ -4734,23 +4712,14 @@ function setupReportLayoutControls() {
       applyPanelWidth(panel, Number(select.value));
       saveReportLayout();
     });
-    controls.querySelectorAll(".layout-step").forEach((button) => {
-      button.addEventListener("click", () => moveReportPanel(panel, button.dataset.step));
-    });
-    controls.querySelector(".panel-lock").addEventListener("click", () => {
-      state.reportLayout = state.reportLayout || defaultReportLayout();
-      state.reportLayout.panel_locks = state.reportLayout.panel_locks || {};
-      state.reportLayout.panel_locks[panel.id] = !reportPanelLocked(panel);
-      applyReportLayout(state.reportLayout);
-      saveReportLayout();
-    });
     const handle = document.createElement("div");
     handle.className = "panel-resize-handle";
+    handle.hidden = true;   // setLayoutEditing reveals it in edit mode
     setupPanelResize(panel, handle, saveReportLayout);
     panel.append(handle);
     const drag = controls.querySelector(".layout-drag");
     drag.addEventListener("dragstart", (event) => {
-      if (reportLayoutLocked() || reportPanelLocked(panel)) {
+      if (reportLayoutLocked()) {
         event.preventDefault();
         return;
       }
@@ -4767,8 +4736,7 @@ function setupReportLayoutControls() {
       event.preventDefault();
       const dragged = reportPanelsInDom()
         .find((p) => p.id === event.dataTransfer.getData("text/plain")) || null;
-      if (!dragged || dragged === panel || reportLayoutLocked() ||
-          reportPanelLocked(dragged) || reportPanelLocked(panel)) return;
+      if (!dragged || dragged === panel || reportLayoutLocked()) return;
       const rect = panel.getBoundingClientRect();
       const horizontal = Math.abs(event.clientX - (rect.left + rect.width / 2)) >
         Math.abs(event.clientY - (rect.top + rect.height / 2));
@@ -4787,8 +4755,15 @@ function setupReportLayoutControls() {
     lockAll.addEventListener("click", () => {
       state.reportLayout = state.reportLayout || defaultReportLayout();
       state.reportLayout.locked = !reportLayoutLocked();
+      // locking protects the arrangement, so it also leaves edit mode
+      if (state.reportLayout.locked) state.reportEditing = false;
       applyReportLayout(state.reportLayout);
       saveReportLayout();
+    });
+    $("report-edit-toggle").addEventListener("click", () => {
+      if (reportLayoutLocked()) return;   // the global lock guards the arrangement
+      state.reportEditing = !state.reportEditing;
+      setLayoutEditing($("report-view"));
     });
   }
 }
@@ -4858,15 +4833,46 @@ for (const id of ["report-from", "report-to"]) {
     loadReport();
   });
 }
+$("report-scope").addEventListener("change", loadReport);
 const reportCsvUrl = (table) => {
   const p = new URLSearchParams({ table });
   const q = reportParams();
+  if (!q) return null; // custom range still half-picked
   for (const [k, v] of q) p.set(k, v);
   return `/api/report.csv?${p}`;
 };
-$("report-csv-apps").addEventListener("click", () => { window.location = reportCsvUrl("apps"); });
-$("report-csv-domains").addEventListener("click", () => { window.location = reportCsvUrl("domains"); });
-$("report-csv-daily").addEventListener("click", () => { window.location = reportCsvUrl("daily"); });
+// Export saves the CSV through a blob anchor instead of pointing
+// window.location at the endpoint: that navigation leaves the dashboard
+// for the bare server response (white screen when the window has no
+// rows to show) instead of staying on the report.
+const downloadReportCsv = async (table) => {
+  const url = reportCsvUrl(table);
+  if (!url) {
+    alert("Pick a complete custom range first.");
+    return;
+  }
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (e) {
+    alert("Export failed: " + e.message);
+    return;
+  }
+  if (!res.ok) {
+    const d = await res.json().catch(() => null);
+    alert("Export failed: " + ((d && d.error) || res.statusText));
+    return;
+  }
+  const name = (res.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)"?/);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name ? name[1] : `wtower-${table}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$("report-csv-apps").addEventListener("click", () => downloadReportCsv("apps"));
+$("report-csv-domains").addEventListener("click", () => downloadReportCsv("domains"));
+$("report-csv-daily").addEventListener("click", () => downloadReportCsv("daily"));
 for (const key of Object.keys(REPORT_SECTION_LABELS)) {
   const input = $(`report-filter-${key}`);
   if (!input) continue; // a section without its filter box still wires the rest

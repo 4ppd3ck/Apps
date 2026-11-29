@@ -57,6 +57,8 @@
   </details>
   <button id="layout-lock-all" class="purge-btn" type="button" aria-pressed="false"
           title="lock all dashboard arrangements">Lock layout</button>
+  <button id="layout-edit-toggle" class="purge-btn" type="button" aria-pressed="false"
+          title="show controls for arranging and resizing panels">Edit layout</button>
   <button id="layout-default" class="purge-btn" type="button"
           title="restore the default dashboard arrangement">Default arrangement</button>
   <span id="visibility-msg" role="status"></span>
@@ -139,6 +141,7 @@
     <h2>Traffic (all interfaces)</h2>
   </div>
   <canvas id="chart" height="130"></canvas>
+  <div class="panel-foot">solid: internet interfaces &middot; dashed: loopback (local dashboard traffic)</div>
 </section>
 
 <section class="panel" id="live-connections-panel">
@@ -152,15 +155,18 @@
       <span id="app-live-conns"></span>
       <select id="scope-live-conns" class="filter" title="filter live connections by scope">
         <option value="">All connections</option>
-        <option value="internal">Internal</option>
         <option value="external">External</option>
+        <option value="internal">Internal (LAN + loopback)</option>
+        <option value="lan">LAN</option>
+        <option value="loopback">Loopback</option>
       </select>
       <span id="geo-live-conns"></span>
       <span id="geo-city-live-conns"></span>
       <span id="state-live-conns"></span>
-      <input class="filter" id="filter-live-conns" placeholder="filter&hellip;">
+      <input class="filter filter-search" id="filter-live-conns" type="search"
+             aria-label="Search live connections" placeholder="Search app, host, IP…">
       <button id="clear-live-connection-filters" class="purge-btn clear-filters-btn"
-              type="button" title="clear live connection filters">Clear filters</button>
+              type="button" title="clear live connection filters">Clear</button>
       <button id="live-expand-all" class="purge-btn group-toggle" type="button"
               title="expand every app group">Expand all</button>
       <button id="live-collapse-all" class="purge-btn group-toggle" type="button"
@@ -194,17 +200,18 @@
     <h2>Connections by country <span class="panel-count" id="geo-countries-count"></span></h2>
     <div class="head-controls">
       <select id="geo-countries-mode" class="filter" title="group rows by country or list one row per IP">
-        <option value="country">Group by country</option>
-        <option value="flat">Flat list</option>
+        <option value="country">Group: Country</option>
+        <option value="flat">Group: None</option>
       </select>
       <span id="geo-countries-country"></span>
       <span id="geo-countries-app"></span>
       <label class="active-toggle" title="only destinations with open connections">
         <input type="checkbox" id="geo-countries-active"> active
       </label>
-      <input class="filter" id="filter-geo-countries" placeholder="filter&hellip;">
+      <input class="filter filter-search" id="filter-geo-countries" type="search"
+             aria-label="Search countries and IP addresses" placeholder="Search country or IP…">
       <button id="clear-geo-countries-filters" class="purge-btn clear-filters-btn"
-              type="button" title="clear country filters">Clear filters</button>
+              type="button" title="clear country filters">Clear</button>
       <button id="geo-expand-all" class="purge-btn group-toggle" type="button"
               title="expand every country group">Expand all</button>
       <button id="geo-collapse-all" class="purge-btn group-toggle" type="button"
@@ -235,17 +242,24 @@
     <h2>Sites &amp; apps <span class="panel-count" id="sites-count"></span></h2>
     <div class="head-controls">
       <select id="sites-group" class="filter" title="group rows by site or by app, or one flat row per app + site">
-        <option value="site">Group by site</option>
-        <option value="app">Group by app</option>
-        <option value="flat">Flat list</option>
+        <option value="site">Group: Site</option>
+        <option value="app">Group: App</option>
+        <option value="flat">Group: None</option>
+      </select>
+      <select id="scope-dest" class="filter" title="split traffic by scope: internet, LAN, or loopback (local services)">
+        <option value="">All traffic</option>
+        <option value="external" selected>Internet only</option>
+        <option value="lan">LAN only</option>
+        <option value="loopback">Loopback (local services)</option>
       </select>
       <span id="sites-app"></span>
       <label class="active-toggle" title="only destinations with open connections">
         <input type="checkbox" id="sites-active"> active
       </label>
-      <input class="filter" id="filter-sites" placeholder="filter&hellip;">
+      <input class="filter filter-search" id="filter-sites" type="search"
+             aria-label="Search sites and apps" placeholder="Search site or app…">
       <button id="clear-sites-filters" class="purge-btn clear-filters-btn"
-              type="button" title="clear site filters">Clear filters</button>
+              type="button" title="clear site filters">Clear</button>
       <button id="sites-expand-all" class="purge-btn group-toggle" type="button"
               title="expand every group">Expand all</button>
       <button id="sites-collapse-all" class="purge-btn group-toggle" type="button"
@@ -268,7 +282,9 @@
       <tbody><tr><td colspan="9" class="dim">waiting for destination data&hellip;</td></tr></tbody>
     </table>
   </div>
-  <div class="panel-foot">time: connection history &middot; site bytes: per-socket TCP &middot; app totals: per-process (TCP+UDP)</div>
+  <div class="panel-foot">time: connection history &middot; site bytes: per-socket TCP &middot;
+    app totals: per-process (TCP+UDP) on All, socket-attributed per scope;
+    loopback rows are named after the listening process</div>
 </section>
 
   <section class="panel" id="connections-panel">
@@ -307,9 +323,10 @@
           <option value="info">Info</option>
           <option value="closed">Closed</option>
         </select>
-        <input class="filter" id="filter-conns" placeholder="filter&hellip;">
+        <input class="filter filter-search" id="filter-conns" type="search"
+               aria-label="Search connection history" placeholder="Search app, host, IP…">
         <button id="clear-connection-filters" class="purge-btn clear-filters-btn"
-                type="button" title="clear connection history filters">Clear filters</button>
+                type="button" title="clear connection history filters">Clear</button>
         <button id="refresh-conns-btn" class="purge-btn" title="refresh saved connection history">refresh</button>
         <button id="history-expand-all" class="purge-btn group-toggle" type="button"
                 title="expand every process group">Expand all</button>
@@ -384,9 +401,10 @@
       <select id="visits-site" class="filter" title="filter visits by site">
         <option value="">All sites</option>
       </select>
-      <input class="filter" id="filter-visits" placeholder="filter&hellip;">
+      <input class="filter filter-search" id="filter-visits" type="search"
+             aria-label="Search site visits" placeholder="Search site or app…">
       <button id="clear-visits-filters" class="purge-btn clear-filters-btn"
-              type="button" title="clear visit filters">Clear filters</button>
+              type="button" title="clear visit filters">Clear</button>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -536,7 +554,10 @@
 
 <section class="panel" id="system-panel">
   <div class="panel-head">
-    <h2>System &amp; devices <span class="tag tag-sys">usb &middot; mounts &middot; logins &middot; app switches</span></h2>
+    <div class="panel-title">
+      <h2>System &amp; devices</h2>
+      <span class="tag tag-sys">usb &middot; mounts &middot; logins &middot; app switches</span>
+    </div>
     <div class="head-controls" id="fc-system">
       <input class="filter" id="filter-system" placeholder="filter&hellip;">
     </div>
@@ -671,6 +692,8 @@
     <div class="head-inline">
       <button id="report-lock-all" class="purge-btn" type="button" aria-pressed="false"
               title="lock the report arrangement">Lock layout</button>
+      <button id="report-edit-toggle" class="purge-btn" type="button" aria-pressed="false"
+              title="show controls for arranging and resizing report sections">Edit layout</button>
       <details class="visibility-menu">
         <summary id="report-section-menu" class="purge-btn"
                  title="choose which report sections are shown">Sections</summary>
@@ -691,6 +714,15 @@
         <option value="custom">Custom range&hellip;</option>
       </select>
     </label>
+    <label>Scope
+      <select id="report-scope" class="filter"
+              title="slice the network sections (sites, traffic types, data usage) by scope">
+        <option value="">All traffic</option>
+        <option value="external" selected>Internet only</option>
+        <option value="lan">LAN only</option>
+        <option value="loopback">Loopback (local services)</option>
+      </select>
+    </label>
     <input type="datetime-local" id="report-from" class="filter" hidden
            title="custom range start">
     <span id="report-range-sep" class="dim" hidden>&rarr;</span>
@@ -705,10 +737,11 @@
     <button id="report-csv-daily" class="purge-btn" type="button"
             title="download the daily data-usage table as CSV">export daily CSV</button>
   </div>
-  <div class="panel-foot">screen time comes from the appfocus collector's app switches;
-    site time is network presence, not reading time &mdash; exact domain names need
-    DNS logging; the daily data-usage chart fills from the moment this version
-    starts recording (older totals live in the sites table)</div>
+  <div class="panel-foot">screen time comes from the appfocus collector's app switches
+    (the scope lens does not apply to it); site time is network presence, not reading
+    time &mdash; exact domain names need DNS logging; the daily data-usage chart fills
+    from the moment this version starts recording (older totals live in the sites
+    table; scoped views start filling when this version begins recording)</div>
 </section>
 
 <section class="panel" id="report-screen-panel" data-section="screen">
@@ -758,7 +791,7 @@
           <th class="sortable" data-sort="seconds">Time connected</th>
           <th class="sortable" data-sort="bytes_total">Data</th>
         </tr></thead>
-        <tbody><tr><td colspan="4" class="dim">no external connections in this window</td></tr></tbody>
+        <tbody><tr><td colspan="4" class="dim">no connections in this window and scope</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -795,7 +828,7 @@
         <th class="sortable" data-sort="bytes_out">&uarr; Out</th>
         <th>Main apps</th>
       </tr></thead>
-      <tbody><tr><td colspan="6" class="dim">no external connections in this window</td></tr></tbody>
+      <tbody><tr><td colspan="6" class="dim">no connections in this window and scope</td></tr></tbody>
     </table>
   </div>
   <div class="report-table-foot" id="report-foot-sites"></div>
@@ -818,7 +851,7 @@
         <th class="sortable" data-sort="bytes_out">&uarr; Out</th>
         <th class="sortable" data-sort="bytes_total">Total</th>
       </tr></thead>
-      <tbody><tr><td colspan="4" class="dim">the daily rollup fills as the monitor records traffic</td></tr></tbody>
+      <tbody><tr><td colspan="4" class="dim">the daily rollup fills as the monitor records traffic &mdash; scoped views only have days recorded since this version started</td></tr></tbody>
     </table>
   </div>
   <div class="report-table-foot" id="report-foot-usage"></div>
@@ -846,7 +879,7 @@
         <th class="sortable" data-sort="bytes_out">&uarr; Out</th>
         <th class="sortable" data-sort="bytes_total">Total</th>
       </tr></thead>
-      <tbody><tr><td colspan="4" class="dim">the daily rollup fills as the monitor records traffic</td></tr></tbody>
+      <tbody><tr><td colspan="4" class="dim">the daily rollup fills as the monitor records traffic &mdash; scoped views only have days recorded since this version started</td></tr></tbody>
     </table>
   </div>
   <div class="report-table-foot" id="report-foot-byapp"></div>

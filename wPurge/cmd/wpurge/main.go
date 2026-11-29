@@ -85,8 +85,39 @@ type Rule struct {
 	Comeback      string   `json:"comeback,omitempty"` // how the content regenerates after a clean
 	Enabled       *bool    `json:"enabled,omitempty"`
 
+	// Discovery: find project artifacts (node_modules, __pycache__, a cargo
+	// target/, a venv) wherever they live under a start directory, instead
+	// of at fixed rule paths. Discover lists the directory NAMES to match,
+	// DiscoverFrom the start directories (expanded like Paths). Marker (+
+	// MarkerIn) guards a match: files that must exist beside or inside the
+	// matched directory ("Cargo.toml" for a target/, "pyvenv.cfg" with
+	// markerIn "self" for a venv) — a bare name match alone would hit
+	// unrelated directories. Each match moves to the Trash as a whole unit.
+	Discover     []string `json:"discover,omitempty"`
+	DiscoverFrom []string `json:"discoverFrom,omitempty"`
+	Marker       []string `json:"marker,omitempty"`
+	MarkerIn     string   `json:"markerIn,omitempty"` // parent (default) | self
+	MaxDepth     int      `json:"maxDepth,omitempty"` // below the start dirs; 0 = discoveryMaxDepth
+
 	origin string `json:"-"` // builtin | extra | user | custom — set at load time, never from JSON
 }
+
+// discoveryMaxDepth bounds the discovery walk below each start directory:
+// deep enough to reach tool-managed trees (~/.zcode/.../versions/<tool>/…),
+// shallow enough that a full-home discovery stays fast — the walk stats
+// directories only until it matches one.
+const discoveryMaxDepth = 10
+
+// discoverySkipNames are directories the discovery walk never descends
+// into and never matches: system roots, VCS internals, the OS trash. The
+// matched artifact names themselves are also never descended into (a
+// node_modules contains more node_modules; none of it is a project root).
+var discoverySkipNames = map[string]bool{
+	".git": true, ".trash": true, "library": true, "windows": true,
+	"$recycle.bin": true, "system volume information": true,
+}
+
+func (r *Rule) isDiscover() bool { return len(r.Discover) > 0 }
 
 type RulesDB struct {
 	Version int    `json:"version"`
@@ -185,6 +216,13 @@ type server struct {
 	osVersion   string
 	osVersionMu sync.Mutex
 
+	// in-memory journal (guarded by journalMu): the file can hold one
+	// item per moved file from big cache cleans — tens of megabytes — and
+	// the per-rule clean checkpoints re-save it after every rule, so the
+	// parsed entries are cached and written through.
+	journalCache  []JournalEntry
+	journalLoaded bool
+
 	// background scan job (the UI polls /api/scan/poll for progress)
 	scanMu      sync.Mutex
 	scanRunning bool
@@ -193,6 +231,15 @@ type server struct {
 	scanSigned  bool
 	scanResults []RuleResult
 	scanEnded   time.Time
+
+	// appsList TTL cache: every /api/app/icon request resolves the app
+	// through findApp → appsList, and the dashboard fires one icon request
+	// per rendered card — without the cache, one tab render re-enumerated
+	// every installed application (one plutil + one process check each)
+	// once per icon, O(N²) process spawns on the Uninstall tab.
+	appsListMu    sync.Mutex
+	appsListCache *appsListResult
+	appsListAt    time.Time
 }
 
 // migrateHome moves the pre-rename ~/.descale data to ~/.wpurge once, so
@@ -635,36 +682,47 @@ func removeTrashInfo(trashDir, name string) {
 	}
 }
 
-// pgrepBinary locates pgrep the way binaryKnownAt does — GUI-launched
-// processes get a minimal PATH, so the well-known dirs are stat'ed too.
-// Empty string means the machine has no pgrep at all.
-func pgrepBinary() string {
-	if p, err := exec.LookPath("pgrep"); err == nil {
-		return p
-	}
-	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/snap/bin"} {
-		if _, err := os.Stat(filepath.Join(dir, "pgrep")); err == nil {
-			return filepath.Join(dir, "pgrep")
-		}
-	}
-	return ""
-}
-
-// runningApps detects named processes (macOS/Linux via pgrep). On Windows
-// detection is not implemented and simply reports nothing running.
-// ok=false means "cannot check" (no pgrep on this machine): callers must
-// then fail safe — a rule that skips itself while an app is running must
-// never clean just because the check was impossible.
-func runningApps(names []string) (running []string, ok bool) {
+// procsSnapshot captures the running process names in ONE `ps` call —
+// the app list used to spawn one pgrep per application (N process spawns
+// per list build, re-paid by every icon request). Indexes the basename of
+// the full command path (`ps -axo comm=`): on macOS that is the executable
+// name, on Linux the kernel's 15-char comm — the same string `pgrep -x`
+// matched, so detection semantics are unchanged. Empty on Windows, which
+// has no detection; ok=false when the process list cannot be read.
+func procsSnapshot() (map[string]bool, bool) {
 	if runtime.GOOS == "windows" {
 		return nil, true // no detection on Windows; nothing to guard
 	}
-	pgrep := pgrepBinary()
-	if pgrep == "" {
+	out, err := exec.Command("ps", "-axo", "comm=").Output()
+	if err != nil {
+		return nil, false
+	}
+	procs := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" {
+			continue
+		}
+		if i := strings.LastIndexByte(p, '/'); i >= 0 {
+			p = p[i+1:]
+		}
+		procs[p] = true
+	}
+	return procs, true
+}
+
+// runningApps detects named processes from one ps snapshot. On Windows
+// detection is not implemented and simply reports nothing running.
+// ok=false means "cannot check" (the process list failed): callers must
+// then fail safe — a rule that skips itself while an app is running must
+// never clean just because the check was impossible.
+func runningApps(names []string) (running []string, ok bool) {
+	procs, ok := procsSnapshot()
+	if !ok {
 		return nil, false
 	}
 	for _, name := range names {
-		if err := exec.Command(pgrep, "-x", name).Run(); err == nil {
+		if procs[name] {
 			running = append(running, name)
 		}
 	}
@@ -686,6 +744,11 @@ type collected struct {
 	count   int
 	samples map[string]int64
 	notes   []string
+	// rootBytes and rootCounts parallel roots: each matched directory's own
+	// recursive size and file count, so a clean that trashes roots as units
+	// journals the moved bytes/files per root (a failed root adds nothing).
+	rootBytes  []int64
+	rootCounts []int
 	// blocked counts paths the scanner could not read at all (macOS TCC,
 	// unix permissions, Windows ACLs). A rule with blocked > 0 and no
 	// readable files must never report a clean "0 B · 0 files" — that
@@ -792,6 +855,8 @@ func excluded(path string, ex []string) bool {
 // returns the matching files, sizes and per-root top-level samples. It is
 // the single source of truth for both /api/scan (sizes) and /api/clean
 // (file list), so what the report showed is exactly what cleaning touches.
+// Discovery rules walk their start directories for artifact directories
+// (node_modules, __pycache__, a cargo target/, …) instead of globbing.
 func collect(r *Rule, vars map[string]string, home string) (*collected, error) {
 	c := &collected{samples: map[string]int64{}}
 	var cutoff time.Time
@@ -801,6 +866,11 @@ func collect(r *Rule, vars map[string]string, home string) (*collected, error) {
 	ex := make([]string, 0, len(r.Exclude))
 	for _, e := range r.Exclude {
 		ex = append(ex, expand(e, vars, home))
+	}
+
+	if r.isDiscover() {
+		discoverCollect(c, r, ex, cutoff, vars, home)
+		return c, nil
 	}
 
 	for _, pattern := range r.Paths {
@@ -836,6 +906,8 @@ func collect(r *Rule, vars map[string]string, home string) (*collected, error) {
 					continue
 				}
 				c.roots = append(c.roots, match)
+				c.rootBytes = append(c.rootBytes, fi.Size())
+				c.rootCounts = append(c.rootCounts, 1)
 				c.files = append(c.files, match)
 				c.bytes += fi.Size()
 				c.count++
@@ -848,59 +920,159 @@ func collect(r *Rule, vars map[string]string, home string) (*collected, error) {
 				c.notes = append(c.notes, "skipped unsafe root "+pattern)
 				continue
 			}
-			c.roots = append(c.roots, match)
-			_ = filepath.WalkDir(match, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					c.notes = append(c.notes, filepath.Base(path)+": unreadable")
-					if path == match {
-						// The root itself is unreadable (TCC/ACL) — count it
-						// so the rule reports blocked, not a fake zero.
-						c.blocked++
-					}
-					if d != nil && d.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if excluded(path, ex) {
-					if d.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				// the protected-path guard applies at every depth, not just
-				// to the top-level glob match
-				if reason := criticalReason(path); reason != "" {
-					if d.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if d.IsDir() {
-					return nil
-				}
-				info, err := d.Info()
-				if err != nil {
-					return nil
-				}
-				if !cutoff.IsZero() && info.ModTime().After(cutoff) {
-					return nil
-				}
-				c.files = append(c.files, path)
-				c.bytes += info.Size()
-				c.count++
-				if rel, err := filepath.Rel(match, path); err == nil {
-					first := rel
-					if i := strings.Index(rel, string(os.PathSeparator)); i > 0 {
-						first = rel[:i]
-					}
-					c.samples[first] += info.Size()
-				}
-				return nil
-			})
+			walkRoot(c, match, ex, cutoff)
 		}
 	}
 	return c, nil
+}
+
+// walkRoot sizes one matched directory into c: files, bytes, per-root
+// top-level samples. Shared by the static path rules and discovery — the
+// same contract, so a discovery rule's numbers are exact the same way.
+func walkRoot(c *collected, match string, ex []string, cutoff time.Time) {
+	var bytes int64
+	var count int
+	samples := map[string]int64{}
+	_ = filepath.WalkDir(match, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			c.notes = append(c.notes, filepath.Base(path)+": unreadable")
+			if path == match {
+				// The root itself is unreadable (TCC/ACL) — count it
+				// so the rule reports blocked, not a fake zero.
+				c.blocked++
+			}
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if excluded(path, ex) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		// the protected-path guard applies at every depth, not just
+		// to the top-level glob match
+		if reason := criticalReason(path); reason != "" {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !cutoff.IsZero() && info.ModTime().After(cutoff) {
+			return nil
+		}
+		c.files = append(c.files, path)
+		bytes += info.Size()
+		count++
+		if rel, err := filepath.Rel(match, path); err == nil {
+			first := rel
+			if i := strings.Index(rel, string(os.PathSeparator)); i > 0 {
+				first = rel[:i]
+			}
+			samples[first] += info.Size()
+		}
+		return nil
+	})
+	c.roots = append(c.roots, match)
+	c.rootBytes = append(c.rootBytes, bytes)
+	c.rootCounts = append(c.rootCounts, count)
+	c.bytes += bytes
+	c.count += count
+	for k, v := range samples {
+		c.samples[k] += v
+	}
+}
+
+// markerMatches reports whether the discovery rule's marker files are
+// present — beside the matched directory by default (Cargo.toml next to a
+// target/, package.json beside a .next/) or inside it for markerIn "self"
+// (pyvenv.cfg inside a venv). No marker = the name match alone decides.
+func markerMatches(r *Rule, dir string) bool {
+	if len(r.Marker) == 0 {
+		return true
+	}
+	base := filepath.Dir(dir)
+	if r.MarkerIn == "self" {
+		base = dir
+	}
+	for _, m := range r.Marker {
+		if _, err := os.Stat(filepath.Join(base, m)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// discoverCollect walks each start directory looking for artifact
+// directories named in the rule (node_modules, __pycache__, target, …).
+// It stats directories only — file costs come from sizing each match via
+// walkRoot, the same walk the static rules use. A matched directory is a
+// Trash unit (cleaning moves it whole) and is never descended into; so is
+// any directory carrying an artifact name, marker or not. Unreadable
+// start roots count as blocked so a TCC-walled tree reports "couldn't
+// look", never a fake zero.
+func discoverCollect(c *collected, r *Rule, ex []string, cutoff time.Time, vars map[string]string, home string) {
+	names := make(map[string]bool, len(r.Discover))
+	for _, n := range r.Discover {
+		names[strings.ToLower(n)] = true
+	}
+	depth := r.MaxDepth
+	if depth <= 0 {
+		depth = discoveryMaxDepth
+	}
+	var walk func(dir string, level int)
+	walk = func(dir string, level int) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if level == 0 {
+				c.blocked++
+			}
+			c.notes = append(c.notes, filepath.Base(dir)+": unreadable")
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() {
+				continue
+			}
+			lower := strings.ToLower(name)
+			if discoverySkipNames[lower] {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			if names[lower] {
+				// An artifact directory: a match when its marker agrees
+				// (a bare name alone would hit unrelated directories),
+				// never descended into either way. A match the guardrails
+				// protect is dropped quietly — it is simply not proposed,
+				// the way every other scanner drops protected paths.
+				if level > 0 && markerMatches(r, p) && !excluded(p, ex) && criticalReason(p) == "" {
+					walkRoot(c, p, ex, cutoff)
+				}
+				continue
+			}
+			if level < depth {
+				walk(p, level+1)
+			}
+		}
+	}
+	for _, from := range r.DiscoverFrom {
+		f := expand(from, vars, home)
+		if fi, err := os.Stat(f); err != nil || !fi.IsDir() {
+			c.notes = append(c.notes, "discovery root missing: "+from)
+			continue
+		}
+		walk(f, 0)
+	}
 }
 
 func topSamples(m map[string]int64, n int) []Sample {
@@ -942,11 +1114,19 @@ func globLiteralPrefix(pat string) string {
 
 // ruleTargetsPresent reports whether a rule points at anything that exists
 // on this machine: at least one of its paths (or the literal directory a
-// glob lives in) is on disk. A rule whose every target is absent is
-// dormant — it can never have anything to clean, so it reports
-// "not present" instead of a hollow "0 B · 0 files", and its Settings
-// checkbox would be noise.
+// glob lives in) is on disk — for a discovery rule, one of its start
+// directories. A rule whose every target is absent is dormant — it can
+// never have anything to clean, so it reports "not present" instead of a
+// hollow "0 B · 0 files", and its Settings checkbox would be noise.
 func ruleTargetsPresent(r *Rule, vars map[string]string, home string) bool {
+	if r.isDiscover() {
+		for _, from := range r.DiscoverFrom {
+			if fi, err := os.Stat(expand(from, vars, home)); err == nil && fi.IsDir() {
+				return true
+			}
+		}
+		return false
+	}
 	for _, pattern := range r.Paths {
 		pat := expand(pattern, vars, home)
 		if strings.Contains(pat, "{") {
@@ -1014,7 +1194,7 @@ func scanRule(r *Rule, vars map[string]string, home string) RuleResult {
 		running, ok := runningApps(r.RunningApps)
 		if !ok {
 			res.Status = "unavailable"
-			res.Reason = "cannot verify running apps (pgrep not found on this machine)"
+			res.Reason = "cannot verify running apps (process list unavailable)"
 			return res
 		}
 		if len(running) > 0 {
@@ -1045,10 +1225,22 @@ func scanRule(r *Rule, vars map[string]string, home string) RuleResult {
 		res.Reason = err.Error()
 		return res
 	}
+	if r.isDiscover() && len(c.roots) == 0 {
+		// Nothing on this machine matches the artifact names — the rule is
+		// dormant until a project creates them, and the next scan finds it
+		// again fresh.
+		res.Status = "unavailable"
+		res.Reason = "no " + strings.Join(r.Discover, "/") + " folders on this machine"
+		return res
+	}
 	if (c.blocked > 0 && c.count == 0) || (r.TrashRoots && len(c.notes) > 0) {
 		// Whole-root moves require a complete scan: moving a tree with any
-		// unreadable branch would hide content the report could not account for.
-		// The notes carry the OS-specific access hint.
+		// unreadable branch would hide content the report could not account
+		// for. The notes carry the OS-specific access hint. Discovery walks
+		// the whole home and always passes TCC-walled folders (TV, Music,
+		// Photos) it cannot read — those notes surface in the reason, but a
+		// rename-based Trash move cannot hide what was unreadable, so they
+		// do not block; only a fully unreadable result does.
 		res.Status = "blocked"
 		res.SizeBytes = 0
 		res.FileCount = 0
@@ -1106,7 +1298,11 @@ func (s *server) handleScan(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, 6)
+		// 16, not 6: rule walks are I/O-bound directory reads — the engine
+		// measures hundreds of thousands of files per scan, and six workers
+		// underutilize an SSD (walks touch distinct trees, so there is no
+		// contention to fear).
+		sem := make(chan struct{}, 16)
 		for i := range db.Rules {
 			wg.Add(1)
 			sem <- struct{}{}
@@ -1329,12 +1525,12 @@ func (s *server) cleanRules(ids []string, confirm bool) (map[string]any, error) 
 			// Enforce the running-app guard here too, not just in the
 			// report: a rule the UI shows as skipped must never be
 			// cleanable, even via a direct API call. A machine that cannot
-			// check (no pgrep) is refused the same way — fail safe.
+			// check (process list failed) is refused the same way — fail safe.
 			if len(rule.RunningApps) > 0 {
 				running, ok := runningApps(rule.RunningApps)
 				if !ok {
-					log.addf("REFUSED: cannot verify running apps (pgrep not found) — rule skipped")
-					failures = append(failures, map[string]string{"rule": rule.ID, "path": "-", "error": "cannot verify running apps (pgrep not found) — fix pgrep, rescan and retry"})
+					log.addf("REFUSED: cannot verify running apps (process list unavailable) — rule skipped")
+					failures = append(failures, map[string]string{"rule": rule.ID, "path": "-", "error": "cannot verify running apps (process list unavailable) — rescan and retry"})
 					ruleFailures++
 					continue
 				}
@@ -1354,6 +1550,9 @@ func (s *server) cleanRules(ids []string, confirm bool) (map[string]any, error) 
 			}
 			if (c.blocked > 0 && c.count == 0) || (rule.TrashRoots && len(c.notes) > 0) {
 				// Refuse a whole-root move if any part of the tree was unreadable.
+				// Discovery notes unreadable folders it passed (TCC walls on
+				// TV/Music/Photos are routine) but only refuses when nothing
+				// readable was found — see scanRule.
 				log.addf("REFUSED: targets unreadable (%s) — fix access, rescan and retry", strings.Join(dedupe(c.notes), "; "))
 				failures = append(failures, map[string]string{"rule": rule.ID, "path": "-",
 					"error": "targets unreadable (" + strings.Join(dedupe(c.notes), "; ") + ") — fix access, rescan and retry"})
@@ -1362,35 +1561,44 @@ func (s *server) cleanRules(ids []string, confirm bool) (map[string]any, error) 
 			}
 			var movedBytes int64
 			var moved int
-			if rule.TrashRoots {
-				if len(c.roots) == 1 {
-					root := c.roots[0]
+			if rule.TrashRoots || rule.isDiscover() {
+				// Whole-directory Trash moves: a trashRoots rule targets one
+				// exact directory; a discovery rule may match several
+				// (node_modules here, node_modules there) — each is a unit,
+				// each journalled individually with its own size and count.
+				if rule.TrashRoots && len(c.roots) > 1 {
+					err := errors.New("whole-root Trash rule matched more than one target")
+					log.addf("REFUSED trash — %v", err)
+					failures = append(failures, map[string]string{"rule": rule.ID, "path": "-", "error": err.Error()})
+					ruleFailures++
+				}
+				for i, root := range c.roots {
 					info, err := os.Lstat(root)
 					if err != nil {
 						log.addf("FAILED stat %s — %v", root, err)
 						failures = append(failures, map[string]string{"rule": rule.ID, "path": root, "error": err.Error()})
 						ruleFailures++
-					} else if !info.IsDir() {
+						continue
+					}
+					if !info.IsDir() {
 						err := errors.New("whole-root Trash target is not a directory")
 						log.addf("REFUSED trash %s — %v", root, err)
 						failures = append(failures, map[string]string{"rule": rule.ID, "path": root, "error": err.Error()})
 						ruleFailures++
-					} else if dst, err := trashTo(trashDir, root); err != nil {
+						continue
+					}
+					dst, err := trashTo(trashDir, root)
+					if err != nil {
 						log.addf("FAILED trash %s — %v", root, err)
 						failures = append(failures, map[string]string{"rule": rule.ID, "path": root, "error": err.Error()})
 						ruleFailures++
-					} else {
-						entry.Items = append(entry.Items, JournalItem{Path: root, Trash: filepath.Base(dst)})
-						movedBytes = c.bytes
-						moved = c.count
-						entry.Bytes += c.bytes
-						entry.Files += c.count
+						continue
 					}
-				} else if len(c.roots) > 1 {
-					err := errors.New("whole-root Trash rule matched more than one target")
-					log.addf("REFUSED trash — %v", err)
-					failures = append(failures, map[string]string{"rule": rule.ID, "path": "-", "error": err.Error()})
-					ruleFailures++
+					entry.Items = append(entry.Items, JournalItem{Path: root, Trash: filepath.Base(dst)})
+					movedBytes += c.rootBytes[i]
+					moved++
+					entry.Bytes += c.rootBytes[i]
+					entry.Files += c.rootCounts[i]
 				}
 			} else {
 				for _, f := range c.files {
@@ -1747,6 +1955,12 @@ func (s *server) journalPath() string {
 // saveJournal upserts one entry: an existing entry with the same ID is
 // replaced (the clean loop checkpoints its entry after every rule), a new
 // one is appended. Atomic tmp+rename write, 0600.
+//
+// The parsed journal is cached in memory (guarded by journalMu): a big
+// cache clean journals one item per moved file, which made the file tens
+// of megabytes — re-reading and re-parsing it on every per-rule checkpoint
+// dominated long cleans. The cache is write-through, so the on-disk file
+// stays the source of truth across restarts.
 func (s *server) saveJournal(entry JournalEntry) {
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
@@ -1773,22 +1987,47 @@ func (s *server) saveJournal(entry JournalEntry) {
 		return
 	}
 	_ = os.Rename(tmp, path)
+	s.journalCache = entries
+	s.journalLoaded = true
 }
 
+// readJournal returns the parsed journal, from the in-memory cache once it
+// is loaded. Callers must hold journalMu (saveJournal, handleJournal,
+// handleRestore do).
 func (s *server) readJournal() []JournalEntry {
+	if s.journalLoaded {
+		return s.journalCache
+	}
 	raw, err := os.ReadFile(s.journalPath())
 	if err != nil {
+		s.journalLoaded = true
 		return nil
 	}
 	var entries []JournalEntry
 	if json.Unmarshal(raw, &entries) != nil {
-		return nil
+		entries = nil // corrupt file: start empty rather than fail forever
 	}
+	s.journalCache = entries
+	s.journalLoaded = true
 	return entries
 }
 
+// handleJournal serves the journal for the 🧾 tab. The per-item lists are
+// stripped from the response: a cache clean records one item per moved
+// file (hundreds of thousands), and the UI only renders counts, ids and
+// restore buttons — shipping every item made the endpoint tens of
+// megabytes per call. Restore works by id and reads the file server-side.
 func (s *server) handleJournal(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"entries": s.readJournal()})
+	s.journalMu.Lock()
+	entries := s.readJournal()
+	s.journalMu.Unlock()
+	out := make([]JournalEntry, len(entries))
+	for i := range entries {
+		e := entries[i]
+		e.Items = nil
+		out[i] = e
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": out})
 }
 
 func (s *server) handleRestore(w http.ResponseWriter, r *http.Request) {

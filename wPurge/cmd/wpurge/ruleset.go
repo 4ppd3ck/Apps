@@ -79,7 +79,8 @@ func loadRulesFile(path string) (*RulesDB, bool, error) {
 }
 
 // validateRuleSet rejects the shape a clean could silently mis-run on:
-// rules without an id, and duplicate ids or var names inside one file.
+// rules without an id, duplicate ids or var names inside one file, and
+// malformed trashRoots / discovery rules.
 func validateRuleSet(db *RulesDB, name string) error {
 	ids := map[string]bool{}
 	for i := range db.Rules {
@@ -104,6 +105,33 @@ func validateRuleSet(db *RulesDB, name string) error {
 			}
 			if rule.Command != "" || rule.Permanent {
 				return fmt.Errorf("%s: rule %q with trashRoots cannot be permanent or run a command", name, id)
+			}
+		}
+		if len(rule.Discover) > 0 || len(rule.DiscoverFrom) > 0 {
+			// Discovery: whole-directory Trash moves of artifact folders
+			// found under the start dirs. Same hard constraints as
+			// trashRoots (whole-root moves need a complete, unfiltered
+			// scan) — and both fields must be present.
+			if len(rule.Discover) == 0 || len(rule.DiscoverFrom) == 0 {
+				return fmt.Errorf("%s: discovery rule %q needs both \"discover\" names and \"discoverFrom\" roots", name, id)
+			}
+			if rule.TrashRoots {
+				return fmt.Errorf("%s: rule %q cannot combine trashRoots with discovery", name, id)
+			}
+			if len(rule.Paths) > 0 {
+				return fmt.Errorf("%s: discovery rule %q cannot also carry static paths", name, id)
+			}
+			if rule.MinAgeDays > 0 || rule.MinAgeSetting != "" {
+				return fmt.Errorf("%s: discovery rule %q cannot use age filters (whole folders move, not per-file ages)", name, id)
+			}
+			if rule.Action != "" && rule.Action != "trash" {
+				return fmt.Errorf("%s: discovery rule %q must use the Trash action", name, id)
+			}
+			if rule.Command != "" || rule.Permanent {
+				return fmt.Errorf("%s: discovery rule %q cannot be permanent or run a command", name, id)
+			}
+			if rule.MarkerIn != "" && rule.MarkerIn != "self" && rule.MarkerIn != "parent" {
+				return fmt.Errorf("%s: discovery rule %q has markerIn %q (use \"self\" or \"parent\")", name, id, rule.MarkerIn)
 			}
 		}
 	}
@@ -306,7 +334,7 @@ func validateImportableRule(r *Rule, name string, i int) error {
 	default:
 		return fmt.Errorf("%s: rule %q has safety %q (use \"safe\" or \"review\")", name, r.ID, r.Safety)
 	}
-	if r.Action != "command" && len(r.Paths) == 0 {
+	if r.Action != "command" && len(r.Paths) == 0 && len(r.Discover) == 0 {
 		return fmt.Errorf("%s: rule %q has no paths", name, r.ID)
 	}
 	if r.Action == "command" && strings.TrimSpace(r.Command) == "" {

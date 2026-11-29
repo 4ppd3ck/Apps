@@ -102,8 +102,9 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .head-controls select { width: auto; }
 /* filter-bar text inputs run narrower than the global .filter width so the
    dense bars (files/network event panels) keep Clear filters on the same
-   row instead of wrapping it alone onto a second one */
-.head-controls input.filter { width: 140px; }
+   row instead of wrapping it alone onto a second one. They also shrink
+   before the bar wraps: the text box compresses first, the buttons don't. */
+.head-controls input.filter { flex: 0 1 118px; width: 118px; min-width: 72px; }
 .clear-filters-btn { white-space: nowrap; }
 .visibility-menu { position: relative; }
 .visibility-menu summary { list-style: none; }
@@ -266,12 +267,60 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .dashboard-layout > .panel { grid-column: span var(--span, 12); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .panel[hidden] { display: none; }
-/* two-row head: title + Move/width/Lock controls on row 1, filters on row 2 */
-.panel-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--line);
+/* one-row head: title left, then the panel's filters, layout controls pinned
+   right. .head-controls grows from a zero basis so line-breaking always
+   leaves room for the layout controls on the same row; tight panels wrap the
+   filter items in place (staying right-aligned) instead of dropping the
+   whole group to a second line. */
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; row-gap: 6px; padding: 9px 14px; border-bottom: 1px solid var(--line);
   background: linear-gradient(180deg, color-mix(in srgb, var(--panel2) 45%, transparent), transparent); }
 .panel-head h2 { min-width: 0; }
-.panel-head > .head-controls { grid-column: 1 / -1; min-width: 0; justify-content: flex-end; }
-.panel-head > .layout-controls { grid-column: 2; grid-row: 1; }
+.panel-head > .head-controls { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+.panel-head > .head-inline { display: flex; flex: 1 1 0;
+  gap: 8px; align-items: center; justify-content: flex-end; min-width: 0; }
+/* Data-table filters get their own full-width row. Keeping them below the
+   heading prevents search fields and selects from colliding with the title
+   in narrow or half-width panels. */
+#live-connections-panel > .panel-head,
+#geo-countries-panel > .panel-head,
+#sites-panel > .panel-head,
+#connections-panel > .panel-head,
+#visits-panel > .panel-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  position: relative;
+}
+#live-connections-panel > .panel-head > .head-controls,
+#geo-countries-panel > .panel-head > .head-controls,
+#sites-panel > .panel-head > .head-controls,
+#connections-panel > .panel-head > .head-controls,
+#visits-panel > .panel-head > .head-controls {
+  display: flex;
+  flex: none;
+  width: 100%;
+  justify-content: flex-start;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+#connections-panel .connection-history-title { min-width: 0; }
+#live-connections-panel .filter-search,
+#geo-countries-panel .filter-search,
+#sites-panel .filter-search,
+#connections-panel .filter-search,
+#visits-panel .filter-search {
+  flex: 1 1 190px;
+  width: auto;
+  min-width: 150px;
+  max-width: 320px;
+}
+@media (max-width: 700px) {
+  #live-connections-panel > .panel-head > .head-controls,
+  #geo-countries-panel > .panel-head > .head-controls,
+  #sites-panel > .panel-head > .head-controls,
+  #connections-panel > .panel-head > .head-controls,
+  #visits-panel > .panel-head > .head-controls { gap: 8px; }
+}
 /* per-panel collapse: chevron rides in the h2; collapsed panels keep only
    their head as a one-line strip */
 .panel-collapse {
@@ -294,7 +343,7 @@ header { display: flex; align-items: center; justify-content: space-between; fle
   color: var(--dim); font-size: 11px; font-weight: 400;
   text-transform: none; letter-spacing: 0; margin-left: 7px;
 }
-.panel-title { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: 1; min-width: 0; }
+.panel-title { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: 0 1 auto; min-width: 0; }
 .panel-title h2 { flex: none; min-width: 0; }
 .panel-title .tag { margin-left: 0; }
 .connection-history-title {
@@ -302,17 +351,15 @@ header { display: flex; align-items: center; justify-content: space-between; fle
   min-width: 0;
 }
 .connection-history-title .tag { margin: 0; }
-.layout-controls { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: none; flex-wrap: wrap; }
+.layout-controls { display: none; align-items: center; justify-content: flex-end; gap: 4px; flex: none; flex-wrap: wrap; }
+#dashboard-layout.layout-editing .layout-controls,
+#report-view.layout-editing .layout-controls { display: inline-flex; }
 .layout-controls .panel-width { width: auto; padding: 3px 6px; }
 .layout-drag {
   background: var(--panel2); color: var(--dim); border: 1px solid var(--line);
   border-radius: 5px; padding: 3px 6px; cursor: grab; font-size: 11px;
 }
 .layout-drag:active { cursor: grabbing; }
-.layout-step, .panel-lock {
-  background: var(--panel2); color: var(--dim); border: 1px solid var(--line);
-  border-radius: 5px; padding: 3px 6px; cursor: pointer; font-size: 11px;
-}
 .layout-controls button:disabled, .layout-controls select:disabled { opacity: .5; cursor: not-allowed; }
 .panel-dragging { opacity: .55; }
 .panel-resize-handle {
@@ -628,8 +675,7 @@ img.flag {
 #report-view .tbl-wrap.table-collapsed { display: none; }
 
 /* report period panel: Lock layout + Sections ride the title row */
-.panel-head > .head-inline { grid-column: 2; grid-row: 1; display: flex;
-  gap: 8px; align-items: center; justify-content: flex-end; min-width: 0; }
+.panel-head > .head-inline { margin-left: auto; }
 
 /* the report Sections popover lives inside an overflow:hidden panel, so it
    renders in viewport coordinates (positioned by JS on toggle) instead of

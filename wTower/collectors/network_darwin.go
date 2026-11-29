@@ -29,10 +29,11 @@ var reNumbers = regexp.MustCompile(`\d+`)
 // NetworkMacOS collects connections (lsof) + per-process traffic (nettop).
 type NetworkMacOS struct {
 	*BaseCollector
-	seen      map[seenKeyDarwin]bool
-	prevBytes map[string][2]int64
-	prevIface map[string][2]int64
-	byteTicks int
+	seen           map[seenKeyDarwin]bool
+	prevBytes      map[string][2]int64
+	prevIface      map[string][2]int64
+	prevLocalIface map[string][2]int64 // lo* counters, the local chart series
+	byteTicks      int
 }
 
 type seenKeyDarwin struct {
@@ -87,8 +88,8 @@ func (c *NetworkMacOS) run() {
 			conns := c.lsofConns()
 			c.Ctx.Net.UpdateConnections(c.connRows(conns))
 			c.emitNewConns(conns, interval)
-			rates, ifaces, tin, tout := c.traffic(t0)
-			c.Ctx.Net.UpdateTraffic(rates, ifaces, tin, tout)
+			rates, ifaces, tin, tout, lin, lout := c.traffic(t0)
+			c.Ctx.Net.UpdateTraffic(rates, ifaces, tin, tout, lin, lout)
 			// per-connection byte counters refresh on a slower cadence: the
 			// counters are cumulative per socket, so sampling every 5th poll
 			// (~15s) keeps the extra nettop run cheap
@@ -254,7 +255,7 @@ func (c *NetworkMacOS) emitNewConns(conns []darwinConn, interval float64) {
 
 // -- traffic --------------------------------------------------------------
 
-func (c *NetworkMacOS) traffic(t0 float64) (map[string]wtower.Rate, map[string]wtower.Rate, float64, float64) {
+func (c *NetworkMacOS) traffic(t0 float64) (map[string]wtower.Rate, map[string]wtower.Rate, float64, float64, float64, float64) {
 	rates := map[string]wtower.Rate{}
 	_, out, _ := wtower.Run([]string{"/usr/bin/nettop", "-P", "-x", "-l", "1",
 		"-m", "tcp"}, 10*time.Second)
@@ -302,13 +303,14 @@ func (c *NetworkMacOS) traffic(t0 float64) (map[string]wtower.Rate, map[string]w
 		c.prevBytes[app] = [2]int64{r.TotalIn, r.TotalOut}
 	}
 
-	ifaces, tin, tout := c.ifaceRates(dt)
-	return rates, ifaces, tin, tout
+	ifaces, tin, tout, lin, lout := c.ifaceRates(dt)
+	return rates, ifaces, tin, tout, lin, lout
 }
 
-func (c *NetworkMacOS) ifaceRates(dt float64) (map[string]wtower.Rate, float64, float64) {
+func (c *NetworkMacOS) ifaceRates(dt float64) (map[string]wtower.Rate, float64, float64, float64, float64) {
 	_, out, _ := wtower.Run([]string{"/usr/sbin/netstat", "-ibn"}, 8*time.Second)
 	totals := map[string][2]int64{}
+	localTotals := map[string][2]int64{} // lo* interfaces, charted separately
 	headerIdx := -1
 	var iName, iIn, iOut int
 	for _, line := range strings.Split(out, "\n") {
@@ -335,13 +337,17 @@ func (c *NetworkMacOS) ifaceRates(dt float64) (map[string]wtower.Rate, float64, 
 			continue
 		}
 		name := toks[iName]
-		if strings.HasPrefix(name, "lo") || strings.HasPrefix(name, "bridge") {
-			continue
-		}
 		ib, err1 := strconv.ParseInt(toks[iIn], 10, 64)
 		ob, err2 := strconv.ParseInt(toks[iOut], 10, 64)
 		if err1 != nil || err2 != nil {
 			continue
+		}
+		if strings.HasPrefix(name, "lo") {
+			localTotals[name] = [2]int64{ib, ob}
+			continue
+		}
+		if strings.HasPrefix(name, "bridge") {
+			continue // VM bridges: neither internet nor loopback
 		}
 		totals[name] = [2]int64{ib, ob}
 	}
@@ -352,6 +358,7 @@ func (c *NetworkMacOS) ifaceRates(dt float64) (map[string]wtower.Rate, float64, 
 	}
 	prev := c.prevIface
 	rate := map[string]wtower.Rate{}
+	var localInRate, localOutRate float64
 	if len(prev) > 0 {
 		for name, v := range totals {
 			ib, ob := v[0], v[1]
@@ -371,13 +378,31 @@ func (c *NetworkMacOS) ifaceRates(dt float64) (map[string]wtower.Rate, float64, 
 			}
 		}
 	}
+	// loopback rates: the local-traffic chart series (kept out of the
+	// interface rate map, whose totals feed the internet-facing counters)
+	localPrev := c.prevLocalIface
+	if len(localPrev) > 0 {
+		d := dt
+		if d < 0.1 {
+			d = 0.1
+		}
+		for name, v := range localTotals {
+			p, ok := localPrev[name]
+			if !ok {
+				continue
+			}
+			localInRate += float64(maxI64(v[0]-p[0], 0)) / d
+			localOutRate += float64(maxI64(v[1]-p[1], 0)) / d
+		}
+	}
 	c.prevIface = totals
+	c.prevLocalIface = localTotals
 	var tinRate, toutRate float64
 	for _, r := range rate {
 		tinRate += r.In
 		toutRate += r.Out
 	}
-	return rate, tinRate, toutRate
+	return rate, tinRate, toutRate, localInRate, localOutRate
 }
 
 func maxInt(a, b int) int {

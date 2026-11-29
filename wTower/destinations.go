@@ -71,16 +71,21 @@ type AppSiteRow struct {
 
 // AppGroup is one app's rollup. Bytes prefer the per-process totals
 // (TCP+UDP); per-socket bytes only cover TCP and sockets that were seen
-// live, so the site subrows can sum to less than the app total.
+// live, so the site subrows can sum to less than the app total. The Local
+// pair carries the socket-attributed loopback+LAN share of those totals —
+// the "+X local" suffix on the All lens, where the headline number would
+// otherwise be indistinguishable from internet traffic.
 type AppGroup struct {
-	App         string       `json:"app"`
-	Connections int64        `json:"connections"`
-	Open        int64        `json:"open"`
-	Seconds     float64      `json:"seconds"`
-	BytesIn     int64        `json:"bytes_in,omitempty"`
-	BytesOut    int64        `json:"bytes_out,omitempty"`
-	LastSeen    float64      `json:"last_seen"`
-	Sites       []AppSiteRow `json:"sites,omitempty"`
+	App           string       `json:"app"`
+	Connections   int64        `json:"connections"`
+	Open          int64        `json:"open"`
+	Seconds       float64      `json:"seconds"`
+	BytesIn       int64        `json:"bytes_in,omitempty"`
+	BytesOut      int64        `json:"bytes_out,omitempty"`
+	BytesInLocal  int64        `json:"bytes_in_local,omitempty"`
+	BytesOutLocal int64        `json:"bytes_out_local,omitempty"`
+	LastSeen      float64      `json:"last_seen"`
+	Sites         []AppSiteRow `json:"sites,omitempty"`
 }
 
 // siteLabels maps well-known domains to friendly names — rdns of content
@@ -167,14 +172,52 @@ func siteLabelOf(domain string) string {
 	return ""
 }
 
-// destinationSummary builds all three views for /api/destinations. Geo and
-// rdns lookups are cache-only; misses schedule async resolution for later.
-func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, []AppGroup, error) {
-	spans, err := ctx.Store.DestinationSpans(since)
+// destinationScopeParams validates the destinations lens. The empty string
+// means "all scopes" (the dashboard's All traffic lens); the other values
+// mirror the ClassifyIP vocabulary.
+func validDestinationScope(scope string) bool {
+	switch scope {
+	case "", "external", "lan", "loopback":
+		return true
+	}
+	return false
+}
+
+// destIDOf reduces a connection-history endpoint pair to the destination
+// key the byte table joins on: the plain IP everywhere except loopback,
+// where the service port is kept (see loopbackDestKey) — every loopback row
+// is 127.0.0.1, and "wtower:8765 vs wpurge:8212" is the only useful split.
+// The local endpoint matters on loopback: the service port can sit on
+// either side (client to a listener, or an accept-side socket).
+func destIDOf(remote, local string, listeners map[string]string) string {
+	ip, _, err := splitEndpoint(remote)
+	if err != nil || ip == "" {
+		return ""
+	}
+	if ClassifyIP(ip) == "loopback" {
+		return loopbackDestKey(ip, mustPort(remote), mustPort(local), listeners)
+	}
+	return ip
+}
+
+// mustPort extracts the port from an "ip:port" endpoint ("" if absent).
+func mustPort(endpoint string) string {
+	_, port, err := splitEndpoint(endpoint)
+	if err != nil {
+		return ""
+	}
+	return port
+}
+
+// destinationSummary builds all three views for /api/destinations, filtered
+// to the requested scope ("" = all). Geo and rdns lookups are cache-only;
+// misses schedule async resolution for later.
+func destinationSummary(ctx *Ctx, since float64, scope string) ([]IPCountryRow, []SiteGroup, []AppGroup, error) {
+	spans, err := ctx.Store.DestinationSpans(since, scope)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	traffic, err := ctx.Store.DestinationBytes(since)
+	traffic, err := ctx.Store.DestinationBytes(since, "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -182,16 +225,33 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// loopback rows name their server side from the live listener table
+	// (port -> process) — "wtower:8765" instead of a fifth 127.0.0.1
+	listeners := listenerAppsOf(ctx)
 
-	// socket-attributed bytes + last-seen per "app\x00ip"; entries the spans
-	// don't cover have no history row anymore (history aged out sooner)
-	type destKey struct{ app, ip string }
+	// socket-attributed bytes + last-seen per (app, destination key); entries
+	// the spans don't cover have no history row anymore (history aged out
+	// sooner). Rows outside the requested lens still feed localAgg, which is
+	// how the All lens shows its "+X local" suffix.
+	type destKey struct{ app, dest string }
 	bytesOf := map[destKey][2]int64{}
 	seenAt := map[destKey]float64{}
-	// oldest recording per remote IP (first_seen is insert-only), the
+	localAgg := map[destKey][2]int64{} // per-app loopback+LAN share
+	// oldest recording per destination key (first_seen is insert-only), the
 	// "new this week" badge source for every view
 	firstSeenOf := map[string]float64{}
 	for _, t := range traffic {
+		isLocal := t.Scope == "lan" || t.Scope == "loopback"
+		if scope != "" && t.Scope != scope {
+			if isLocal {
+				key := destKey{t.App, ""}
+				b := localAgg[key]
+				b[0] += t.BytesIn
+				b[1] += t.BytesOut
+				localAgg[key] = b
+			}
+			continue
+		}
 		key := destKey{t.App, t.RemoteIP}
 		b := bytesOf[key]
 		b[0] += t.BytesIn
@@ -204,16 +264,27 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 			(firstSeenOf[t.RemoteIP] == 0 || t.FirstSeen < firstSeenOf[t.RemoteIP]) {
 			firstSeenOf[t.RemoteIP] = t.FirstSeen
 		}
+		if isLocal {
+			lk := destKey{t.App, ""}
+			lb := localAgg[lk]
+			lb[0] += t.BytesIn
+			lb[1] += t.BytesOut
+			localAgg[lk] = lb
+		}
 	}
-	// per-app process totals (TCP+UDP) — the app rows' byte source
+	// per-app process totals (TCP+UDP) — the All lens's app-row byte source;
+	// scoped lenses use the socket-attributed sums instead, since the process
+	// totals span every scope at once
 	appBytes := map[destKey][2]int64{}
-	for _, t := range appTraffic {
-		b := appBytes[destKey{t.App, ""}]
-		b[0] += t.BytesIn
-		b[1] += t.BytesOut
-		appBytes[destKey{t.App, ""}] = b
-		if t.LastSeen > seenAt[destKey{t.App, ""}] {
-			seenAt[destKey{t.App, ""}] = t.LastSeen
+	if scope == "" {
+		for _, t := range appTraffic {
+			b := appBytes[destKey{t.App, ""}]
+			b[0] += t.BytesIn
+			b[1] += t.BytesOut
+			appBytes[destKey{t.App, ""}] = b
+			if t.LastSeen > seenAt[destKey{t.App, ""}] {
+				seenAt[destKey{t.App, ""}] = t.LastSeen
+			}
 		}
 	}
 
@@ -222,7 +293,7 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 	nameOf := func(ip string) (cc, country, host, org string) {
 		return destNameOf(ctx, ip)
 	}
-	// detail cell per (app, ip)
+	// detail cell per (app, destination key)
 	type cell struct {
 		app, ip, host, domain, label, cc, country, org string
 		connections, open                              int64
@@ -231,22 +302,37 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 		lastSeen                                       float64
 	}
 	cells := map[destKey]*cell{}
-	ensureCell := func(app, ip string) *cell {
-		key := destKey{app, ip}
+	ensureCell := func(app, dest string) *cell {
+		key := destKey{app, dest}
 		c, ok := cells[key]
 		if !ok {
-			c = &cell{app: app, ip: ip}
-			c.cc, c.country, c.host, c.org = nameOf(ip)
-			if c.host == "" {
-				c.host = ip
-			}
-			c.domain = domainOf(c.host)
-			c.label = siteLabelOf(c.domain)
-			// IPs with no reverse-DNS record (most CDN/cloud nodes) would
-			// show as a bare address — the geo org ("Alibaba.com LLC",
-			// "Fastly, Inc.") is the honest name the internet does publish.
-			if c.domain == ip && c.org != "" && c.label == "" {
-				c.label = c.org
+			c = &cell{app: app, ip: dest}
+			if ClassifyIP(dest) == "loopback" {
+				// a loopback endpoint: the geo/rDNS machinery has nothing to
+				// say about 127.0.0.1 — name the listening process instead,
+				// and keep the composite "app:port" as its own group (the
+				// registrable-domain split would mangle it)
+				c.country = "Local"
+				_, port, _ := splitEndpoint(dest)
+				if server, ok := listeners[port]; ok {
+					c.host = server + ":" + port
+				} else {
+					c.host = dest
+				}
+				c.domain = c.host
+			} else {
+				c.cc, c.country, c.host, c.org = nameOf(dest)
+				if c.host == "" {
+					c.host = dest
+				}
+				c.domain = domainOf(c.host)
+				c.label = siteLabelOf(c.domain)
+				// IPs with no reverse-DNS record (most CDN/cloud nodes) would
+				// show as a bare address — the geo org ("Alibaba.com LLC",
+				// "Fastly, Inc.") is the honest name the internet does publish.
+				if c.domain == dest && c.org != "" && c.label == "" {
+					c.label = c.org
+				}
 			}
 			cells[key] = c
 		}
@@ -258,11 +344,11 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 		if app == "" {
 			app = "Unknown"
 		}
-		ip, _, err := splitEndpoint(span.Remote)
-		if err != nil || ip == "" {
+		dest := destIDOf(span.Remote, span.Local, listeners)
+		if dest == "" {
 			continue
 		}
-		c := ensureCell(app, ip)
+		c := ensureCell(app, dest)
 		c.connections += span.Connections
 		c.open += span.Open
 		c.seconds += span.Seconds
@@ -277,15 +363,15 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 		if app == "" {
 			app = "Unknown"
 		}
-		if ip, _, err := splitEndpoint(span.Remote); err == nil && ip != "" {
-			covered[destKey{app, ip}] = true
+		if dest := destIDOf(span.Remote, span.Local, listeners); dest != "" {
+			covered[destKey{app, dest}] = true
 		}
 	}
 	for key := range bytesOf {
-		if covered[key] || key.ip == "" {
+		if covered[key] || key.dest == "" {
 			continue
 		}
-		ensureCell(key.app, key.ip)
+		ensureCell(key.app, key.dest)
 	}
 	// join the persisted socket bytes onto every cell
 	for key, c := range cells {
@@ -427,13 +513,18 @@ func destinationSummary(ctx *Ctx, since float64) ([]IPCountryRow, []SiteGroup, [
 	}
 	apps := make([]AppGroup, 0, len(appGroups))
 	for _, g := range appGroups {
-		// process totals (TCP+UDP) are the truthful app-level bytes
+		// All lens: process totals (TCP+UDP) are the truthful app-level
+		// bytes. Scoped lenses keep the socket-attributed sums already
+		// accumulated onto the group (the process totals span every scope).
 		if total, ok := appBytes[destKey{g.App, ""}]; ok {
 			g.BytesIn = total[0]
 			g.BytesOut = total[1]
 			if seenAt[destKey{g.App, ""}] > g.LastSeen {
 				g.LastSeen = seenAt[destKey{g.App, ""}]
 			}
+		}
+		if lb, ok := localAgg[destKey{g.App, ""}]; ok {
+			g.BytesInLocal, g.BytesOutLocal = lb[0], lb[1]
 		}
 		sort.Slice(g.Sites, func(i, j int) bool {
 			return appSiteLess(g.Sites[i], g.Sites[j])
@@ -463,6 +554,37 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// listenerAppsOf maps each listening local port to its owning process (from
+// the live connection snapshot's LISTEN rows), so loopback destinations can
+// be named after the service that answered ("wtower:8765") instead of a
+// bare 127.0.0.1.
+func listenerAppsOf(ctx *Ctx) map[string]string {
+	if ctx == nil || ctx.Net == nil {
+		return map[string]string{}
+	}
+	snap := ctx.Net.Snapshot()
+	conns, _ := snap["connections"].([]map[string]any)
+	listeners := map[string]string{}
+	for _, conn := range conns {
+		if StrOf(conn["state"]) != "LISTEN" {
+			continue
+		}
+		port := StrOf(conn["local_port"])
+		if port == "" || port == "0" {
+			continue
+		}
+		if _, seen := listeners[port]; seen {
+			continue // two processes on one port (v4+v6): first name wins
+		}
+		app := StrOf(conn["app"])
+		if app == "" {
+			app = "Unknown"
+		}
+		listeners[port] = app
+	}
+	return listeners
 }
 
 func bytesTotal(in, out int64) int64 { return in + out }

@@ -155,13 +155,30 @@ type SiteTimeRow struct {
 	TopApps     []AppSpanRow `json:"top_apps,omitempty"`
 }
 
-// BuildSiteTime groups external connection lifecycles per registrable domain
-// (same naming chain as the destinations view: DNS-shield answers, geo
-// reverse, rDNS — all cache-only) and ranks the apps behind each domain.
-func BuildSiteTime(ctx *Ctx, since float64) ([]SiteTimeRow, error) {
-	spans, err := ctx.Store.DestinationSpans(since)
+// BuildSiteTime groups connection lifecycles per site over the window —
+// registrable domain for internet scopes (same naming chain as the
+// destinations view: DNS-shield answers, geo reverse, rDNS, all cache-only),
+// listening process for loopback ("wtower:8765") — and ranks the apps behind
+// each site. scope uses the shared ClassifyIP vocabulary ("" = all).
+func BuildSiteTime(ctx *Ctx, since float64, scope string) ([]SiteTimeRow, error) {
+	spans, err := ctx.Store.DestinationSpans(since, scope)
 	if err != nil {
 		return nil, err
+	}
+	listeners := listenerAppsOf(ctx)
+	// siteNameOf resolves a destination key to its display name: the geo /
+	// rDNS chain for internet addresses, the listening process for loopback
+	// endpoints (geo lookups have nothing to say about 127.0.0.1).
+	siteNameOf := func(dest string) (cc, domain, org string) {
+		if ClassifyIP(dest) == "loopback" {
+			_, port, _ := splitEndpoint(dest)
+			if server, ok := listeners[port]; ok {
+				return "", server + ":" + port, ""
+			}
+			return "", dest, ""
+		}
+		cc, _, host, org := destNameOf(ctx, dest)
+		return cc, domainOf(host), org
 	}
 	type siteAgg struct {
 		row   SiteTimeRow
@@ -169,17 +186,8 @@ func BuildSiteTime(ctx *Ctx, since float64) ([]SiteTimeRow, error) {
 		first bool
 	}
 	sites := map[string]*siteAgg{}
-	for _, span := range spans {
-		ip, _, err := splitEndpoint(span.Remote)
-		if err != nil || ip == "" {
-			continue
-		}
-		app := span.App
-		if app == "" {
-			app = "Unknown"
-		}
-		cc, _, host, org := destNameOf(ctx, ip)
-		domain := domainOf(host)
+	ensureSite := func(dest, app string, connections int64, seconds float64) *siteAgg {
+		cc, domain, org := siteNameOf(dest)
 		agg, ok := sites[domain]
 		if !ok {
 			agg = &siteAgg{apps: map[string]*AppSpanRow{}, first: true}
@@ -187,7 +195,7 @@ func BuildSiteTime(ctx *Ctx, since float64) ([]SiteTimeRow, error) {
 			// IPs with no reverse-DNS record (most CDN/cloud nodes) would
 			// show as a bare address — the geo org ("Alibaba.com LLC",
 			// "Fastly, Inc.") is the honest name the internet does publish.
-			if domain == ip && org != "" && agg.row.Label == "" {
+			if domain == dest && org != "" && agg.row.Label == "" {
 				agg.row.Label = org
 			}
 			sites[domain] = agg
@@ -195,19 +203,31 @@ func BuildSiteTime(ctx *Ctx, since float64) ([]SiteTimeRow, error) {
 		if agg.row.CC == "" {
 			agg.row.CC = cc
 		}
-		agg.row.Connections += span.Connections
-		agg.row.Seconds += span.Seconds
+		agg.row.Connections += connections
+		agg.row.Seconds += seconds
 		ar := agg.apps[app]
 		if ar == nil {
 			ar = &AppSpanRow{App: app}
 			agg.apps[app] = ar
 		}
-		ar.Connections += span.Connections
-		ar.Seconds += span.Seconds
+		ar.Connections += connections
+		ar.Seconds += seconds
+		return agg
+	}
+	for _, span := range spans {
+		dest := destIDOf(span.Remote, span.Local, listeners)
+		if dest == "" {
+			continue
+		}
+		app := span.App
+		if app == "" {
+			app = "Unknown"
+		}
+		ensureSite(dest, app, span.Connections, span.Seconds)
 	}
 	// socket-attributed bytes ride the same naming (destinations view's
 	// per-domain totals; the rollup only buckets future days)
-	traffic, err := ctx.Store.DestinationBytes(since)
+	traffic, err := ctx.Store.DestinationBytes(since, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -215,17 +235,12 @@ func BuildSiteTime(ctx *Ctx, since float64) ([]SiteTimeRow, error) {
 		if t.RemoteIP == "" {
 			continue
 		}
-		cc, _, host, org := destNameOf(ctx, t.RemoteIP)
-		domain := domainOf(host)
-		agg, ok := sites[domain]
-		if !ok {
-			agg = &siteAgg{apps: map[string]*AppSpanRow{}, first: true}
-			agg.row = SiteTimeRow{Domain: domain, Label: siteLabelOf(domain), CC: cc}
-			if domain == t.RemoteIP && org != "" && agg.row.Label == "" {
-				agg.row.Label = org
-			}
-			sites[domain] = agg
+		app := t.App
+		if app == "" {
+			app = "Unknown"
 		}
+		// bytes only: 0 connections, 0 seconds onto the same site group
+		agg := ensureSite(t.RemoteIP, app, 0, 0)
 		agg.row.BytesIn += t.BytesIn
 		agg.row.BytesOut += t.BytesOut
 	}
@@ -257,6 +272,7 @@ type Report struct {
 	Day         string            `json:"day,omitempty"`   // single-local-day windows
 	Since       float64           `json:"since"`
 	Until       float64           `json:"until"`
+	Scope       string            `json:"scope,omitempty"` // destinations lens ("" = all)
 	ScreenTime  *AppScreenTime    `json:"screen_time"`
 	Sites       []SiteTimeRow     `json:"sites"`
 	Countries   []CountryUsageRow `json:"countries"` // data by country (donut)
@@ -361,6 +377,20 @@ func reportWindow(query string) (since, until float64, err error) {
 	return since, until, nil
 }
 
+// reportScope resolves the destinations lens from the request's scope param
+// ("" = all scopes; anything outside the vocabulary is a client error).
+func reportScope(query string) (string, error) {
+	qs, err := url.ParseQuery(query)
+	if err != nil {
+		return "", err
+	}
+	scope := qsValue(qs, "scope", "")
+	if !validDestinationScope(scope) {
+		return "", fmt.Errorf("scope %q invalid — use external, lan or loopback", scope)
+	}
+	return scope, nil
+}
+
 // CountryUsageRow is one country's share of the window's external data
 // (the report's countries donut; flags ride the CC).
 type CountryUsageRow struct {
@@ -369,11 +399,27 @@ type CountryUsageRow struct {
 	BytesOut int64  `json:"bytes_out"`
 }
 
+// usageKindForScope maps a destinations-lens scope onto the usage_daily kind
+// that stores its once-counted per-app bytes: 'app' totals every scope;
+// 'app_external' / 'app_lan' / 'app_loopback' hold the socket-attributed
+// scoped shares.
+func usageKindForScope(scope string) string {
+	if scope == "" {
+		return "app"
+	}
+	return "app_" + scope
+}
+
 // BuildReport assembles the whole report for an arbitrary [since, until]
 // window. Callers derive the window from the request: a day count (days 1/7/30
 // ending now), an hour count (last 1/3/6/12 h), one specific local day (date),
-// or an explicit custom range.
-func BuildReport(ctx *Ctx, since, until float64) (*Report, error) {
+// or an explicit custom range. scope slices the network sections (sites,
+// countries donut, traffic types, data usage) by the destinations lens;
+// screen time is appfocus data and ignores it.
+func BuildReport(ctx *Ctx, since, until float64, scope string) (*Report, error) {
+	if !validDestinationScope(scope) {
+		return nil, fmt.Errorf("invalid scope %q", scope)
+	}
 	span := until - since
 	days := int(math.Ceil(span / 86400))
 	if days < 1 {
@@ -383,7 +429,7 @@ func BuildReport(ctx *Ctx, since, until float64) (*Report, error) {
 	if span >= 86400 && LocalDay(since) == LocalDay(until-1) {
 		day = LocalDay(since) // exactly one local day
 	}
-	siteRows, err := BuildSiteTime(ctx, since)
+	siteRows, err := BuildSiteTime(ctx, since, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -391,20 +437,21 @@ func BuildReport(ctx *Ctx, since, until float64) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	byDay, err := ctx.Store.UsageDailyTrend(LocalDay(since), LocalDay(until))
+	usageKind := usageKindForScope(scope)
+	byDay, err := ctx.Store.UsageDailyTrend(LocalDay(since), LocalDay(until), usageKind)
 	if err != nil {
 		return nil, err
 	}
-	byApp, err := ctx.Store.UsageDailyKeys("app", LocalDay(since), LocalDay(until))
+	byApp, err := ctx.Store.UsageDailyKeys(usageKind, LocalDay(since), LocalDay(until))
 	if err != nil {
 		return nil, err
 	}
-	protos, err := ctx.Store.ProtoSpans(since)
+	protos, err := ctx.Store.ProtoSpans(since, scope)
 	if err != nil {
 		return nil, err
 	}
 	rep := &Report{
-		Days: days, Day: day, Since: since, Until: until,
+		Days: days, Day: day, Since: since, Until: until, Scope: scope,
 		ScreenTime: screen, Sites: siteRows,
 		UsageByDay: byDay, UsageByApp: byApp, ProtoSpans: protos,
 		Sections: ReportSections(ctx.Cfg),

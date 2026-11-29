@@ -34,6 +34,13 @@ restorable.
 - **🗺️ macOS · Windows · Linux** — per-OS rule files, a freedesktop Trash with
   `.trashinfo` metadata on Linux (file managers can restore), XDG autostart in the
   startup manager, Flatpak/Snap trace roots.
+- **📦 Project-artifact discovery** — rules can carry a `discover` list
+  (`node_modules`, `__pycache__`, a cargo `target/`, `.next`, gradle `build/`,
+  venvs) plus `discoverFrom` start dirs and a `marker` file beside (or inside,
+  `markerIn: "self"`) each match — so artifacts are found wherever the project
+  lives, at any depth. Every match moves to the Trash as one restorable unit;
+  matches without their marker are never proposed, and matched trees are never
+  descended into.
 - **⚙️ Settings** — a Downloads-age cutoff (1/5/15/30/custom days) for the
   installer rule; per-rule switches for every extra/imported rule (unchecked = the
   built-in default applies); rules **export/import** — hand a JSON to another machine,
@@ -117,6 +124,10 @@ start.sh / start.bat  — manual launch helpers
   of it sits the optional imported ruleset (`~/.wpurge/rules-user.json`, written by
   ⚙️ Settings → Import). A rule tagged `"minAgeSetting": "downloads"` follows the
   operator's Downloads-age setting instead of its own `minAgeDays`.
+- **Discovery is a rule field, not code** — the same rules JSON that points at fixed
+  paths can instead (or additionally) declare artifact names to find under start
+  directories, so "clean every node_modules on this machine" ships as data and stays
+  editable without a rebuild.
 - **Whole-cache Trash moves** — the Go module cache moves as one journalled folder,
   avoiding per-file permission failures on Go's read-only module directories.
 - **Confirm-first architecture** — the server boots read-only; every mutation requires an

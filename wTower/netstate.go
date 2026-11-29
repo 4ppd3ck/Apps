@@ -4,6 +4,7 @@ package wtower
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -36,11 +37,14 @@ type Rate struct {
 	TotalOut int64   `json:"total_out"`
 }
 
-// HistoryPoint is one traffic-history sample: {"ts", "in", "out"}.
+// HistoryPoint is one traffic-history sample: {"ts", "in", "out"} plus the
+// loopback rates ("local_in"/"local_out") when the platform reports them.
 type HistoryPoint struct {
-	Ts  float64 `json:"ts"`
-	In  float64 `json:"in"`
-	Out float64 `json:"out"`
+	Ts       float64 `json:"ts"`
+	In       float64 `json:"in"`
+	Out      float64 `json:"out"`
+	LocalIn  float64 `json:"local_in,omitempty"`
+	LocalOut float64 `json:"local_out,omitempty"`
 }
 
 // TrafficSample is one cumulative interface-counter observation.
@@ -66,9 +70,12 @@ type NetState struct {
 
 	// per-destination byte accounting: connBytes are cumulative per socket
 	// and vanish when the socket closes, so each counter sample is diffed
-	// against the previous one and the deltas accumulate per (app, remote
-	// IP) until they flush to the store's destination_traffic table.
-	destPending   map[string][2]int64 // keyed "app\x00remote ip"
+	// against the previous one and the deltas accumulate per (app, scope,
+	// remote) until they flush to the store's destination_traffic table.
+	// The remote key is the plain IP except for loopback, where it is the
+	// full "ip:port" endpoint — on loopback every row is 127.0.0.1, and the
+	// port (which local service answered) is the only interesting part.
+	destPending   map[string][2]int64 // keyed "app\x00scope\x00remote"
 	lastDestFlush float64
 
 	// per-app process-level byte accounting (nettop per-process totals,
@@ -187,8 +194,11 @@ func (n *NetState) UpdateConnections(conns []map[string]any) {
 }
 
 // UpdateTraffic stores per-app/per-interface rates and appends a rate-history
-// point; available cumulative interface counters are also persisted.
-func (n *NetState) UpdateTraffic(appRates, ifaces map[string]Rate, totalIn, totalOut float64) {
+// point; available cumulative interface counters are also persisted. The
+// localIn/localOut rates cover loopback interfaces (reported separately so
+// the dashboard can chart local traffic without mixing it into the
+// internet-facing series).
+func (n *NetState) UpdateTraffic(appRates, ifaces map[string]Rate, totalIn, totalOut, localIn, localOut float64) {
 	ts := Now()
 	var rxBytes, txBytes int64
 	hasTotals := false
@@ -205,9 +215,10 @@ func (n *NetState) UpdateTraffic(appRates, ifaces map[string]Rate, totalIn, tota
 		n.ifaces = ifaces
 	}
 	n.history = append(n.history, HistoryPoint{
-		Ts:  ts,
-		In:  totalIn,
-		Out: totalOut,
+		Ts:      ts,
+		In:      totalIn,
+		Out:     totalOut,
+		LocalIn: localIn, LocalOut: localOut,
 	})
 	if len(n.history) > n.historyLen {
 		n.history = n.history[len(n.history)-n.historyLen:]
@@ -329,11 +340,16 @@ func (n *NetState) SetUsageNamer(fn func(ip string) string) {
 }
 
 // usageDailyDeltas converts flushed byte batches into per-day rollup rows:
-// 'app' rows from the per-process totals (the once-counted trend source)
-// and 'domain' rows from the socket-attributed destination deltas.
+// 'app' rows from the per-process totals (the once-counted trend source),
+// 'domain' rows from the external, socket-attributed destination deltas
+// (loopback/LAN deltas have no domain and must not leak into it), and one
+// scoped per-app kind per ClassifyIP scope ('app_external', 'app_lan',
+// 'app_loopback') so the report's usage tables can slice by scope. Each
+// destination delta is counted exactly once per kind it feeds.
 func usageDailyDeltas(day string, namerOf func(string) string,
 	appBatch, destBatch []DestinationDelta) []UsageDailyDelta {
-	out := make([]UsageDailyDelta, 0, len(appBatch)+len(destBatch))
+	out := make([]UsageDailyDelta, 0,
+		len(appBatch)+len(destBatch)*2)
 	for _, d := range appBatch {
 		if d.App == "" {
 			continue
@@ -344,6 +360,16 @@ func usageDailyDeltas(day string, namerOf func(string) string,
 		})
 	}
 	for _, d := range destBatch {
+		if d.App == "" || d.Scope == "" {
+			continue
+		}
+		out = append(out, UsageDailyDelta{
+			Day: day, Kind: "app_" + d.Scope, Key: d.App,
+			BytesIn: d.BytesIn, BytesOut: d.BytesOut,
+		})
+		if d.Scope != "external" {
+			continue
+		}
 		key := d.RemoteIP
 		if namerOf != nil {
 			if dom := namerOf(d.RemoteIP); dom != "" {
@@ -371,6 +397,32 @@ func (n *NetState) flushUsageDaily(namerOf func(string) string,
 	}
 }
 
+// loopbackDestKey names a loopback destination after the service port: a
+// loopback socket has one well-known port (the listener) and one ephemeral
+// port, and which side carries the service depends on whether the app is
+// the client (wtower:8765 for a browser hitting wTower) or the server
+// (AppDeck:9090 on its own accept side). The listener table decides;
+// fallback is the remote endpoint verbatim. Shared with the destinations
+// view so byte-table keys and connection-history spans join.
+func loopbackDestKey(remoteIP string, remotePort, localPort any, listeners map[string]string) string {
+	ip := strings.Trim(remoteIP, "[]")
+	if ip == "" || ip == "*" {
+		return ""
+	}
+	rp := IntOr(remotePort, 0)
+	lp := IntOr(localPort, 0)
+	if _, known := listeners[strconv.Itoa(rp)]; known && rp > 0 {
+		return ip + ":" + strconv.Itoa(rp)
+	}
+	if _, known := listeners[strconv.Itoa(lp)]; known && lp > 0 {
+		return ip + ":" + strconv.Itoa(lp)
+	}
+	if rp > 0 {
+		return ip + ":" + strconv.Itoa(rp)
+	}
+	return ""
+}
+
 // UpdateConnBytes replaces the best-effort per-connection byte counters
 // (cumulative since socket creation; macOS nettop per-socket output). A nil
 // map clears the previous counters. Counters are diffed against the previous
@@ -384,7 +436,18 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 	n.connBytes = counters
 
 	appBySock := make(map[string]string, len(n.connections))
-	ipBySock := make(map[string]string, len(n.connections))
+	destBySock := make(map[string][2]string, len(n.connections)) // sock -> [scope, destination key]
+	// the loopback lens names destinations after the listening service, so
+	// collect the ports the live table reports as LISTEN first
+	listenerPorts := map[string]string{}
+	for _, conn := range n.connections {
+		if StrOf(conn["state"]) == "LISTEN" {
+			port := StrOf(conn["local_port"])
+			if port != "" && port != "0" {
+				listenerPorts[port] = StrOf(conn["app"])
+			}
+		}
+	}
 	for _, conn := range n.connections {
 		key := ConnBytesKey(StrOf(conn["proto"]),
 			formatConnectionEndpoint(conn["local_ip"], conn["local_port"]),
@@ -394,8 +457,18 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 			app = "Unknown"
 		}
 		appBySock[key] = app
-		if ip, _ := conn["remote_ip"].(string); ClassifyIP(ip) == "external" {
-			ipBySock[key] = ip
+		remoteIP, _ := conn["remote_ip"].(string)
+		switch scope := ClassifyIP(remoteIP); scope {
+		case "external", "lan":
+			destBySock[key] = [2]string{scope, remoteIP}
+		case "loopback":
+			// name the service: whichever endpoint carries the listening
+			// port (see loopbackDestKey) — "wtower:8765", not "127.0.0.1"
+			// for the fourth time, and not the browser's ephemeral port
+			if dest := loopbackDestKey(remoteIP, conn["remote_port"],
+				conn["local_port"], listenerPorts); dest != "" {
+				destBySock[key] = [2]string{scope, dest}
+			}
 		}
 	}
 	now := Now()
@@ -421,11 +494,13 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 		if dIn == 0 && dOut == 0 {
 			continue
 		}
-		app, ip := appBySock[key], ipBySock[key]
-		if app == "" || ip == "" {
+		app := appBySock[key]
+		dest, ok := destBySock[key]
+		if app == "" || !ok {
 			continue
 		}
-		dkey := app + "\x00" + ip
+		scope, remote := dest[0], dest[1]
+		dkey := app + "\x00" + scope + "\x00" + remote
 		d := n.destPending[dkey]
 		d[0] += dIn
 		d[1] += dOut
@@ -441,9 +516,11 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 	if flushDest {
 		batch = make([]DestinationDelta, 0, len(n.destPending))
 		for key, v := range n.destPending {
-			app, ip, _ := strings.Cut(key, "\x00")
+			app, rest, _ := strings.Cut(key, "\x00")
+			scope, remote, _ := strings.Cut(rest, "\x00")
 			batch = append(batch, DestinationDelta{
-				App: app, RemoteIP: ip, BytesIn: v[0], BytesOut: v[1],
+				App: app, Scope: scope, RemoteIP: remote,
+				BytesIn: v[0], BytesOut: v[1],
 			})
 		}
 		n.destPending = map[string][2]int64{}
@@ -545,9 +622,11 @@ func (n *NetState) FlushDestinationBytes() {
 	}
 	batch := make([]DestinationDelta, 0, len(n.destPending))
 	for key, v := range n.destPending {
-		app, ip, _ := strings.Cut(key, "\x00")
+		app, rest, _ := strings.Cut(key, "\x00")
+		scope, remote, _ := strings.Cut(rest, "\x00")
 		batch = append(batch, DestinationDelta{
-			App: app, RemoteIP: ip, BytesIn: v[0], BytesOut: v[1],
+			App: app, Scope: scope, RemoteIP: remote,
+			BytesIn: v[0], BytesOut: v[1],
 		})
 	}
 	n.destPending = map[string][2]int64{}

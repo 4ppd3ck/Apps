@@ -32,9 +32,10 @@ var (
 // NetworkLinux collects connections (ss) + per-interface rates.
 type NetworkLinux struct {
 	*BaseCollector
-	seen      map[seenKey]bool
-	prevIface map[string][2]int64
-	nethogsRd *bufio.Reader
+	seen           map[seenKey]bool
+	prevIface      map[string][2]int64
+	prevLocalIface map[string][2]int64 // lo* counters, the local chart series
+	nethogsRd      *bufio.Reader
 }
 
 type seenKey struct {
@@ -176,16 +177,17 @@ func (c *NetworkLinux) traffic(t0 float64) {
 	if dt < 0.1 {
 		dt = 0.1
 	}
-	ifaces, tin, tout := c.ifaceBytes(dt)
+	ifaces, tin, tout, lin, lout := c.ifaceBytes(dt)
 	appRates := c.nethogsRates()
-	c.Ctx.Net.UpdateTraffic(appRates, ifaces, tin, tout)
+	c.Ctx.Net.UpdateTraffic(appRates, ifaces, tin, tout, lin, lout)
 }
 
-func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, float64) {
+func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, float64, float64, float64) {
 	totals := map[string][2]int64{}
+	localTotals := map[string][2]int64{} // lo* interfaces, charted separately
 	data, err := os.ReadFile("/proc/net/dev")
 	if err != nil {
-		return map[string]wtower.Rate{}, 0.0, 0.0
+		return map[string]wtower.Rate{}, 0.0, 0.0, 0.0, 0.0
 	}
 	lines := strings.Split(string(data), "\n")
 	if len(lines) > 2 {
@@ -194,7 +196,7 @@ func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, 
 	for _, line := range lines {
 		name, rest, found := strings.Cut(line, ":")
 		name = strings.TrimSpace(name)
-		if !found || strings.HasPrefix(name, "lo") || strings.TrimSpace(rest) == "" {
+		if !found || strings.TrimSpace(rest) == "" {
 			continue
 		}
 		f := strings.Fields(rest)
@@ -203,6 +205,10 @@ func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, 
 		}
 		ib, _ := strconv.ParseInt(f[0], 10, 64)
 		ob, _ := strconv.ParseInt(f[8], 10, 64)
+		if strings.HasPrefix(name, "lo") {
+			localTotals[name] = [2]int64{ib, ob}
+			continue
+		}
 		totals[name] = [2]int64{ib, ob}
 	}
 	var tin, tout int64
@@ -212,8 +218,10 @@ func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, 
 	}
 	prev := c.prevIface
 	c.prevIface = totals
+	localPrev := c.prevLocalIface
+	c.prevLocalIface = localTotals
 	rate := map[string]wtower.Rate{}
-	var tinRate, toutRate float64
+	var tinRate, toutRate, localInRate, localOutRate float64
 	for name, v := range totals {
 		ib, ob := v[0], v[1]
 		pib, pob := ib, ob // Python: prev.get(name, (ib, ob))
@@ -230,7 +238,17 @@ func (c *NetworkLinux) ifaceBytes(dt float64) (map[string]wtower.Rate, float64, 
 		tinRate += r.In
 		toutRate += r.Out
 	}
-	return rate, tinRate, toutRate
+	// loopback rates: the local-traffic chart series (kept out of the
+	// interface rate map, whose totals feed the internet-facing counters)
+	for name, v := range localTotals {
+		p, ok := localPrev[name]
+		if !ok {
+			continue
+		}
+		localInRate += float64(maxI64(v[0]-p[0], 0)) / dt
+		localOutRate += float64(maxI64(v[1]-p[1], 0)) / dt
+	}
+	return rate, tinRate, toutRate, localInRate, localOutRate
 }
 
 // -- per-process rates via nethogs (optional) -------------------------------

@@ -389,7 +389,9 @@ func (c *NetworkWindows) adapters(adpsAny any) {
 		sumIn += rate.In
 		sumOut += rate.Out
 	}
-	c.Ctx.Net.UpdateTraffic(map[string]wtower.Rate{}, ifaces, sumIn, sumOut)
+	// no loopback series yet: the PowerShell interface table has no useful
+	// "Loopback Pseudo-Interface" counters to diff (0, 0 = chart shows none)
+	c.Ctx.Net.UpdateTraffic(map[string]wtower.Rate{}, ifaces, sumIn, sumOut, 0, 0)
 }
 
 func (c *NetworkWindows) writeScript() string {

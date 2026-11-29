@@ -393,32 +393,25 @@ function render() {
   // Rules for another OS are config, not skips — keep them out of the UI.
   const others = report.rules.filter(r => r.status !== 'ok' && r.status !== 'command' && r.status !== 'blocked' && !isForeign(r));
 
-  // One summary panel: the disk bar leads, its used portion split into
-  // colored segments per verdict (rebuilds / re-downloads / review) so the
-  // operator sees their whole disk with wPurge's actionable share
-  // highlighted; the two verdict buttons below select a whole group.
-  const diskTotal = (info && info.diskTotalBytes) || 0;
-  const diskFree = info ? (info.diskFreeBytes || 0) : 0;
-  const used = diskTotal ? Math.max(0, diskTotal - diskFree) : 0;
-  const pctOf = b => diskTotal ? (b * 100 / diskTotal) : 0;
+  // One summary panel: the composition bar shows ONLY what wPurge can
+  // reclaim, split by verdict (rebuilds / re-downloads / review). The
+  // disk's remaining "other used" space dwarfs the actionable share —
+  // rendering it made every useful segment a sliver; the free/used
+  // numbers already live in the header line.
   const segs = [];
   if (report.rebuildBytes > 0) segs.push({ cls: 'seg-rebuild', label: 'Rebuilds locally', bytes: report.rebuildBytes });
   if (report.downloadBytes > 0) segs.push({ cls: 'seg-download', label: 'Re-downloads', bytes: report.downloadBytes });
   if (report.reviewBytes > 0) segs.push({ cls: 'seg-review', label: 'Review only', bytes: report.reviewBytes });
   const classified = segs.reduce((n, s) => n + s.bytes, 0);
-  const otherUsed = Math.max(0, used - classified);
-  const pctUsed = diskTotal ? Math.round(pctOf(used)) : null;
+  const shareOf = b => classified ? (b * 100 / classified) : 0;
 
-  const diskbar = diskTotal ? `
+  const compbar = classified ? `
     <div class="diskbar" role="img"
-         aria-label="Disk: ${pctUsed}% used, ${fmtBytes(diskFree)} free of ${fmtBytes(diskTotal)}">
-      ${segs.map(s => `<span class="${s.cls}" style="width:${pctOf(s.bytes)}%" title="${s.label} · ${fmtBytes(s.bytes)} (${pctOf(s.bytes).toFixed(1)}% of disk)"></span>`).join('')}
-      <span class="seg-other" style="width:${pctOf(otherUsed)}%" title="Other used · ${fmtBytes(otherUsed)} (${pctOf(otherUsed).toFixed(1)}% of disk)"></span>
+         aria-label="Reclaimable ${fmtBytes(classified)}: ${segs.map(s => `${s.label} ${fmtBytes(s.bytes)}`).join(', ')}">
+      ${segs.map(s => `<span class="${s.cls}" style="width:${shareOf(s.bytes)}%" title="${s.label} · ${fmtBytes(s.bytes)} (${shareOf(s.bytes).toFixed(0)}% of reclaimable)"></span>`).join('')}
     </div>
-    <div class="disklabel">${pctUsed}% used · ${fmtBytes(diskFree)} free of ${fmtBytes(diskTotal)}</div>
     <div class="legend">
       ${segs.map(s => `<span class="li"><i class="dot ${s.cls}"></i>${esc(s.label)} ${fmtBytes(s.bytes)}</span>`).join('')}
-      <span class="li"><i class="dot seg-other"></i>Other used ${fmtBytes(otherUsed)}</span>
     </div>` : '';
 
   const vbtn = (g, icon, title, sub, bytes) => bytes > 0 ? `
@@ -431,7 +424,7 @@ function render() {
 
   $('#stats').hidden = false;
   $('#stats').innerHTML = `<div class="sumpanel">
-    ${diskbar ? `<div class="sum-disk">${diskbar}</div>` : ''}
+    ${compbar ? `<div class="sum-disk">${compbar}</div>` : ''}
     <div class="sumhero">
       <span class="v">${fmtBytes(report.totalBytes)}</span>
       <span class="k">reclaimable · ${report.totalFiles.toLocaleString()} files · ${report.rules.filter(r => r.status === 'ok').length} rules with buildup</span>
