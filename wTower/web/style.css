@@ -58,6 +58,7 @@ header { display: flex; align-items: center; justify-content: space-between; fle
   background: var(--panel2); border: 1px solid var(--line);
   padding: 3px 9px; border-radius: 20px; font-size: 11.5px; color: var(--dim);
   cursor: pointer; user-select: none; transition: border-color .15s, opacity .15s;
+  white-space: nowrap;
 }
 .chip:hover { border-color: var(--accent); }
 .chip b { color: var(--text); font-weight: 600; }
@@ -68,14 +69,15 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .master-btn {
   background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 8px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+  white-space: nowrap;
 }
 .master-btn:hover { border-color: var(--amber); }
 .master-btn.master-off { border-color: var(--green); color: var(--green); }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot-on { background: var(--green); box-shadow: 0 0 6px var(--green); }
-.dot-deg { background: var(--amber); }
+.dot-deg { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
 .dot-off { background: color-mix(in srgb, var(--dim) 45%, var(--panel2)); }
-.dot-err { background: var(--red); }
+.dot-err { background: var(--red); box-shadow: 0 0 6px var(--red); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .toolbar {
@@ -94,12 +96,38 @@ header { display: flex; align-items: center; justify-content: space-between; fle
   transition: border-color .15s ease, color .15s ease, background-color .15s ease;
 }
 .purge-btn:hover { border-color: var(--red); color: var(--red); }
+/* Local Network notice above the LAN devices table: why every MAC reads
+   "unknown" and how to clear it — shown only while the backend reports
+   mac_hidden (macOS) */
+.lan-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+  padding: 8px 14px; font-size: 12px; line-height: 1.45;
+  color: var(--amber); background: color-mix(in srgb, var(--amber) 8%, var(--panel2));
+  border-bottom: 1px solid var(--line);
+}
+.lan-notice[hidden] { display: none; }
+.lan-notice button { margin-left: auto; }
+/* inline rename field in the LAN devices table (replaces the JS prompt box) */
+.lan-rename-form { display: inline-flex; gap: 4px; align-items: center; margin: 0; }
+.lan-rename-form input {
+  width: 11em; min-width: 8em; padding: 3px 8px; font-size: 12px;
+  background: var(--panel2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px;
+}
 #purge-msg { color: var(--green); font-size: 12px; }
 #theme-msg { color: var(--green); font-size: 12px; }
 #theme-msg.error { color: var(--red); }
 #visibility-msg { color: var(--red); font-size: 12px; }
 .head-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .head-controls select { width: auto; }
+/* one height for the whole filter row: native selects, .filter inputs and the
+   filter-multi summaries otherwise sit at three different heights (25.5 /
+   24 / 27.4px — summaries inherit the body's 1.45 line-height), which reads
+   as mismatched dropdown sizes */
+.head-controls select.filter,
+.head-controls input.filter,
+.head-controls .filter-multi summary,
+.head-controls .purge-btn { height: 27px; }
 /* filter-bar text inputs run narrower than the global .filter width so the
    dense bars (files/network event panels) keep Clear filters on the same
    row instead of wrapping it alone onto a second one. They also shrink
@@ -149,7 +177,11 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .filter-multi-all { display: flex; align-items: center; gap: 7px;
   font-weight: 700; padding-bottom: 6px; border-bottom: 1px solid var(--line);
   white-space: nowrap; cursor: pointer; }
-.filter-multi-search { width: 100%; }
+/* the search must stay a normal full-width, one-line input: the row rule
+   above (.head-controls input.filter { flex: 0 1 118px; width: 118px })
+   matches here too — the popover is a COLUMN flex, so that 118px basis
+   becomes the input's height, the giant square search box */
+.filter-multi-options input.filter-multi-search { flex: none; width: 100%; }
 .filter-multi-list { display: flex; flex-direction: column; gap: 2px;
   max-height: 260px; overflow-y: auto; min-width: 190px; }
 .filter-multi-item { display: flex; align-items: center; gap: 7px;
@@ -258,14 +290,18 @@ header { display: flex; align-items: center; justify-content: space-between; fle
   display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
   align-items: start; gap: 12px;
 }
-/* gentle entrance so the dashboard assembles instead of popping in */
+/* gentle entrance so the dashboard assembles instead of popping in.
+   fill-mode must stay `backwards`: `both`/`forwards` keep holding transform
+   at the identity matrix after the run, and a transformed panel becomes the
+   containing block for position:fixed descendants (the filter popovers and
+   tooltips would then be placed relative to the panel, not the viewport) */
 @keyframes panel-in { from { opacity: 0; transform: translateY(6px); } }
-.dashboard-layout > .panel { animation: panel-in .35s ease both; }
+.dashboard-layout > .panel { animation: panel-in .35s ease backwards; }
 .dashboard-layout > .panel { margin: 0; min-width: 0; position: relative; transition: background-color .18s ease, border-color .18s ease; }
 /* width = 1–12 column spans, applied via the --span custom property
    (legacy full/half/third names map to the 12/6/4 spans in app.js) */
 .dashboard-layout > .panel { grid-column: span var(--span, 12); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
 .panel[hidden] { display: none; }
 /* one-row head: title left, then the panel's filters, layout controls pinned
    right. .head-controls grows from a zero basis so line-breaking always
@@ -335,6 +371,8 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .panel-collapse:hover { border-color: var(--accent); }
 .panel-collapse[aria-expanded="false"] { transform: rotate(-90deg); color: var(--dim); }
 .panel.panel-collapsed { height: auto !important; }
+.dashboard-layout > .panel.panel-collapsed,
+.report-view > .panel.panel-collapsed { grid-column: span 12; }
 .panel-collapsed > :not(.panel-head):not(.panel-resize-handle) { display: none !important; }
 .panel-collapsed .panel-resize-handle { display: none; }
 .panel-collapsed .panel-head { border-bottom: 0; }
@@ -380,12 +418,18 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 .tag-file { background: color-mix(in srgb, var(--amber) 15%, var(--panel2)); color: var(--amber); }
 .tag-net  { background: color-mix(in srgb, var(--cyan) 14%, var(--panel2)); color: var(--cyan); }
 .tag-sys  { background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); color: color-mix(in srgb, var(--accent) 75%, var(--text)); }
+/* energy method badge: measured = green, estimate = amber */
+.tag-ok  { background: color-mix(in srgb, var(--green) 15%, var(--panel2)); color: var(--green); }
+.tag-est { background: color-mix(in srgb, var(--amber) 15%, var(--panel2)); color: var(--amber); }
 .filter { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 12px; width: 180px; transition: background-color .18s ease, border-color .18s ease, color .18s ease; }
 .filter:focus { outline: 1px solid var(--accent); }
 
-.tbl-wrap { overflow: auto; height: 420px; }          /* fixed: no layout shift */
-.tbl-wrap.tall { height: 320px; }
+.tbl-wrap { overflow: auto; height: auto; max-height: 420px; }
+.tbl-wrap.tall { height: auto; max-height: 320px; }
+.dashboard-layout > .panel > .tbl-wrap,
+.dashboard-layout > .panel > #top-apps { flex: 1 1 auto; min-height: 0; }
 #top-apps { height: 420px; overflow-y: auto; }
+#connection-summary-panel .tbl-wrap { height: 420px; max-height: none; }
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th { position: sticky; top: 0; background: var(--panel2); color: var(--dim); text-align: left; font-weight: 600; padding: 6px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
 td { padding: 5px 10px; border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
@@ -466,6 +510,16 @@ th.sortable[data-dir="desc"]::after { content: " ▼"; opacity: .75; font-size: 
   font-size: 12px; color: var(--dim); cursor: pointer; white-space: nowrap;
 }
 .active-toggle input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+/* traffic chart series toggles: each box doubles as its legend entry (the
+   swatch matches the line — solid for internet, dashed for loopback); an
+   unticked series, or one the chart window has no data for, reads as off */
+#traffic-panel .head-controls { gap: 14px; }
+.series-swatch { flex: none; width: 14px; height: 0; border-top: 2px solid var(--swatch); }
+.series-swatch.series-down { --swatch: var(--accent); }
+.series-swatch.series-up { --swatch: var(--green); }
+.series-swatch.series-local { --swatch: var(--dim); border-top-style: dashed; }
+.series-toggle:has(input:not(:checked)) { opacity: .45; }
+.series-toggle:has(input:disabled) { opacity: .35; cursor: not-allowed; }
 /* enforcement-state pill: the bare lock emoji was too small to read at a
    glance — icon + words + colour, for both blocking and file tracing */
 .state-pill {
@@ -507,7 +561,6 @@ th.sortable[data-dir="desc"]::after { content: " ▼"; opacity: .75; font-size: 
 }
 .connection-detail-row th { position: static; }
 #traffic-totals-panel .tbl-wrap { height: auto; }
-.summary-table-wrap { height: 220px; }
 @media (max-width: 900px) {
   .dashboard-layout > .panel { grid-column: span 12; }
 }
@@ -593,13 +646,47 @@ img.flag {
 .heatmap-grid .hm-cell:hover { transform: scale(1.25); outline: 1px solid var(--accent); }
 .heatmap-grid .hm-total {
   font-size: 10px; color: var(--dim); text-align: right; padding-left: 8px;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .heatmap-legend {
   display: flex; align-items: center; gap: 5px; padding: 0 14px 10px;
   font-size: 10.5px; color: var(--dim);
 }
 .heatmap-legend i { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+
+/* energy & battery panels: drain chart, ranked apps table, weekday×hour heatmap */
+#energy-panel .head-controls { gap: 10px; }
+#energy-now { font-size: 12px; }
+.energy-drain-stat { font-weight: 600; font-variant-numeric: tabular-nums; font-size: 12px; }
+.energy-chart {
+  padding: 6px 14px 8px; min-height: 130px; overflow: hidden;
+}
+.energy-chart svg { display: block; width: 100%; height: 130px; }
+.energy-apps { height: auto; max-height: 360px; overflow: auto; }
+#tbl-energy th { white-space: nowrap; }
+#tbl-energy td:first-child { max-width: none; font-weight: 500; }
+td.num, th.num {
+  text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.energy-share-cell {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px;
+}
+.energy-share-track {
+  width: 72px; height: 6px; border-radius: 3px; background: var(--inset);
+  overflow: hidden; flex: 0 0 auto;
+}
+.energy-share-bar {
+  display: block; height: 100%; border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 80%, var(--inset));
+}
+.energy-share-val { min-width: 40px; text-align: right; }
+#energy-heatmap-panel .hm-app { max-width: 44px; text-align: right; justify-content: flex-end; }
+#energy-heatmap-panel .hm-cell { min-width: 14px; }
+.energy-chart .steep { fill: color-mix(in srgb, var(--red) 28%, transparent); }
+.energy-chart .steep-line { stroke: var(--red); stroke-width: 1.6; }
+.energy-chart .drain-line { stroke: var(--accent); stroke-width: 2; fill: none; }
+.energy-chart .axis { stroke: var(--line); stroke-width: 1; }
+.energy-chart text { fill: var(--dim); font-size: 10px; font-family: inherit; }
 /* enforcement pause pill on the Firewall rules panel */
 .pill-paused {
   background: color-mix(in srgb, var(--amber) 16%, var(--panel2));

@@ -37,6 +37,10 @@ documentation ranges `203.0.113.x`.)*
   blocklist.
 - **🔋 The rest of the vitals** — battery, RAM, disk, top CPU processes, USB devices, logins,
   and (if you plug one in) an Android phone's camera/mic/network usage.
+- **⚡ Energy & battery usage** — *which apps drain the battery, and when*: a battery drain
+  chart, a ranked per-app energy table with each app's estimated share of the measured
+  drain, and a weekday × hour heatmap of when usage ran high. Sampled every minute and
+  kept for the retention window — see [Energy & battery usage](#energy--battery-usage).
 - **🦅 wHawk companion** — the host watchdog (RATs, MITM, beacons, persistence, exfiltration)
   now lives in its own app; its alerts' ⛔ button still lands the firewall block here, through
   this app's own block pipeline.
@@ -102,9 +106,55 @@ The dashboard lives at `http://127.0.0.1:8765` (change with `--port`).
 | **Block** | Rule types: `ip`, `ip:port`, app (path), country (all its IPv4 ranges), blocklist file, pasted IP list, wGrid-managed provider lists · one-click re-apply · per-country ⛔ from the geo table · global pause/resume for every enforced rule |
 | **DNS shield** | A built-in filtering resolver (`dnsfilter.go`): answers NXDOMAIN for blocked **domains** — ads/trackers die at the name layer, so no IP snapshots, no shared-CDN collateral. HOSTS-format lists (MVPS, StevenBlack) paste in as-is; `allow-*` lists carve exceptions; the 🌐 button on live connections appends to the custom list; upstreams auto-discover per platform (`/etc/resolv.conf`, Windows TCP/IP registry; `dns_upstreams` config overrides). Loopback port 53 is bridged in by the helper's fixed `dns on|off` verb (pf rdr on macOS, iptables REDIRECT on Linux) |
 | **Vitals** | Battery + power estimates, RAM, disks/volumes, top CPU processes, USB/device connect events, login sessions, focused app |
+| **Energy** | Per-app energy & battery **history**: drain chart with steep-drain spans flagged, ranked apps with their share of the measured drain, weekday × hour usage heatmap — honest about *how* each number was measured (see below) |
 | **Companions** | The host watchdog (**wHawk**) and the known-IP intel feed (**wGrid**) are separate launcher apps; wTower forwards nothing and fetches only the CIDR tables its country rules need from wGrid
 | **Dashboard** | Live updates over SSE · 5 themes (Auto follows the OS light/dark choice; the active palette is injected server-side, so no flash on load) · drag / resize / hide / lock any panel · persisted layout · activity-by-hour heatmap (who calls home at 3am) · configurable retention with automatic purging · history purge tools |
 | **Data** | Everything stored in a local SQLite file (`data/`) — inspect or delete it any time; the 🗑 button purges old events |
+
+---
+
+## Energy & battery usage
+
+The *Energy & battery usage* panel (System tab) answers "which app is eating my
+battery, and when does it run hot". It is fed by the `energy` collector: every
+minute it samples the battery gauge and every process's energy, and appends one
+`energy_samples` row plus per-app `energy_buckets` (one bucket per hour). Nothing
+leaves the machine.
+
+- **Drain chart** — battery charge across the window; spans that drained
+  ≥ 10 %/h are shaded and labelled with their rate.
+- **Apps** — ranked by accumulated energy, with each app's share and its
+  estimated **battery %** consumed. The estimate is the *measured* battery drop
+  over the window's discharging spans, split by each app's share of the energy
+  the apps used in that window. Charging/AC spans contribute nothing, and on a
+  desktop Mac without a battery the battery column reads `n/a`.
+- **Heatmap** — weekday × hour, one cell per local hour; hover a cell for the
+  app that used the most energy in it.
+
+### How the numbers are measured (the capability ladder)
+
+macOS has no public per-app battery API. The collector picks the best source it
+is *allowed* to use, and the badge on the panel names it — it never labels an
+estimate as a measurement:
+
+| Run as | macOS | Linux | Windows |
+|---|---|---|---|
+| normal user | **energy impact** — `top`'s per-process POWER column, the same relative score Activity Monitor's Energy tab shows | battery watts from `/sys` + per-process CPU share | per-process CPU share |
+| elevated | **powermetrics** — the OS's own per-process energy accounting, plus a one-time back-fill of the battery timeline from `pmset -g log` | + **RAPL** package energy counters (measured watts) | CPU share (Windows has no per-process power API), plus a one-time `powercfg /batteryreport` back-fill |
+
+Elevation is detected at runtime (`wtower.IsElevated`) and the collector never
+elevates itself — how the app gets started elevated is the launcher's call, the
+same contract the firewall's direct/helper mode switch already follows. On
+Windows and Linux that is the AppDeck card's 🔓 **Elevated** toggle; on macOS
+that toggle grants TCC/Full Disk Access but not root, so the powermetrics leg
+only runs under a deck (or manual `sudo`) that actually is root.
+
+Caveats worth knowing: energy impact is *relative* (this app vs. the others right
+now), not milliwatts; the battery-share estimate inherits that; and the history
+starts empty and fills in as wTower runs (elevated runs back-fill it once).
+Samples ride the normal retention window; the hour buckets keep the same
+extended horizon as the usage report, so the 7-day heatmap survives a short
+event window.
 
 ---
 
@@ -175,8 +225,10 @@ systemd-resolved manage resolv.conf themselves — point its global DNS at
         └────────────────────────────┘      └─────────────────────────────────────┘
 ```
 
-- **One Go module, two dependencies**: `modernc.org/sqlite` (pure-Go SQLite, no cgo) and
-  `golang.org/x/sys`. Cross-compiles everywhere.
+- **One Go module, three dependencies**: `modernc.org/sqlite` (pure-Go SQLite, no cgo),
+  `golang.org/x/sys`, and `golang.org/x/net/route` (reads the macOS neighbor table in-process —
+  exec'd `arp -a` comes back empty whenever its parent is an ad-hoc signed binary, which
+  every Go build is). Cross-compiles everywhere.
 - **Platform matrix** — the three platform collectors are native on Windows, macOS and Linux:
 
   | OS | amd64 | arm64 | 386 | armv7 | notes |
@@ -242,6 +294,9 @@ standalone launcher apps again:
 
 | Symptom | Fix |
 |---|---|
+| LAN panel shows almost nothing | Click **Scan** — discovery probes the subnet actively, so idle devices appear as they answer (MAC-less `(probe)` rows first, hardware address once ARP knows it). **Scan** rebuilds the list from scratch: a device it doesn't see at that moment (a phone asleep) is dropped until it answers again — custom names are kept and follow the device back. To diagnose from a terminal: `go run ./cmd/landiag` in the app folder prints every stage (sweep, ARP, RIB, probes) with a verdict. |
+| LAN devices all named `—` | Names come from the network's DNS: wTower reverse-looks-up each address, which only yields something when the router registers its DHCP clients' hostnames. A router that doesn't (an ISP ZTE ONT, with **Local Network → DNS → Domain Name** empty and no **Host Name** entries) answers "no such host" for every device. The fix is in the router's DNS settings — or rename devices in the panel: custom names are remembered across scans and restarts until the row is forgotten. |
+| LAN devices all show MAC `unknown` (macOS) | macOS withholds the neighbor table until an *app* is allowed **Local Network** access, and it can only ask an app — never a plain binary. So wTower copies itself into a tiny helper app (`<data dir>/lan-helper/wTower.app`, with the app's icon) and has macOS run that. The first **Scan** brings up the Allow prompt for **wTower** (asked once; also under System Settings → Privacy & Security → Local Network) and the list refills by itself. Until then devices are still listed by IP from active probing. |
 | Panel says `fs_usage exits immediately` | Another tracer holds the kernel stream: `sudo pkill -9 -x fs_usage`, then click the chip again. |
 | Rules stuck on `queued` | Expected until you grant once. Click **grant** on the Blocked panel. |
 | `port already in use` | Another instance is running, or pass `--port <other>`. |

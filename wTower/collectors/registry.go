@@ -36,6 +36,7 @@ func BuildCollectors(ctx *wtower.Ctx) []wtower.Collector {
 		NewLoginsCollector(ctx),
 		NewAppFocusCollector(ctx),
 		NewBatteryCollector(ctx),
+		NewEnergyCollector(ctx),
 		NewAndroidCollector(ctx),
 	}
 	for _, c := range candidates {

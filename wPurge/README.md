@@ -52,7 +52,13 @@ restorable.
   AppDeck apps (their removal is permanent) are skipped with a reason —
   uninstall AppDeck apps from the launcher's own batch select.
 - **🧹 Traces** — leftovers from apps already gone.
-- **🚀 Startup manager** — see and toggle what launches at login.
+- **🚀 Startup manager** — see and toggle what launches at login. 📂 opens the
+  item's own file in the file manager (user and system-wide); **Delete** moves just
+  that file to the Trash — restorable, with an Undo in the toast — never the program
+  it starts. Agents whose program no longer exists are flagged `program not found`
+  (the leftover an uninstaller left behind). System-wide agents and daemons
+  (/Library) are deleted behind macOS's own administrator password prompt, and the
+  journal restore of one asks for it again; Apple's own are protected.
 - **🧾 Cleaning journal** — journalled after *every rule*, not just at the end: a
   crash mid-clean still leaves every completed rule restorable; interrupted sessions
   say so.

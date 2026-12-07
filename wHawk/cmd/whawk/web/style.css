@@ -16,6 +16,7 @@ html[data-theme="light"] {
   --ok: #059669;
   --shadow: 0 2px 10px rgba(15,23,42,.08);
 }
+html { scrollbar-gutter: stable; }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
@@ -38,9 +39,14 @@ body {
 .topstate { display: flex; gap: 8px; flex: 0 0 auto; flex-wrap: nowrap; }
 .pill {
   background: var(--card); border: 1px solid var(--border-strong);
-  border-radius: 999px; padding: 3px 12px; font-size: 12px; color: var(--muted);
+  border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--muted);
   white-space: nowrap;
 }
+.pill-select {
+  cursor: pointer; font: inherit; font-size: 12px; color: var(--text);
+  padding: 3px 8px; appearance: auto;
+}
+.pill-select:hover, .pill-select:focus { border-color: var(--accent); outline: none; }
 .pill.on { color: var(--ok); border-color: var(--ok); }
 .pill.off { color: var(--critical); border-color: var(--critical); }
 .actions { display: flex; gap: 6px; flex: 0 0 auto; }
@@ -73,7 +79,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 40px; }
 .tile.info { border-left-color: var(--info); } .tile.info .n { color: var(--info); }
 .tile.selected { outline: 2px solid var(--accent); }
 
-.cols { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
 
 .panel {
@@ -86,19 +92,19 @@ main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 40px; }
 }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .filters { display: flex; gap: 10px; align-items: center; }
-/* Alerts toolbar: filters → actions, always one line (the panel is self-
-   evident, so no heading). The buttons render small and the selects shrink
-   under pressure (min-width: 0); below ~640px the toolbar wraps as units. */
-.alerts .panel-head { flex-wrap: nowrap; gap: 6px; }
+/* Alerts toolbar: filters → actions. The selects keep their full labels and
+   the filter group wraps to another row when they no longer fit; the buttons
+   render small. */
+.alerts .panel-head { flex-wrap: wrap; gap: 6px; }
 .alerts .panel-head .btnrow, .alerts .panel-head .chk { flex: none; }
-.alerts .panel-head .filters { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; gap: 6px; }
+.alerts .panel-head .filters { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; gap: 6px; }
 .alerts .panel-head select {
-  flex: 0 1 auto; min-width: 0; max-width: none; width: auto;
+  flex: 0 0 auto; max-width: none; width: auto;
   padding: 5px 6px; font-size: 12px;
 }
-.alerts .panel-head .btnrow { margin-left: auto; gap: 6px; }
+/* Ack all / Delete acked share the row with "hide acked", pushed to its far right */
+.alerts .panel-head .filters .btnrow { margin-left: auto; align-items: center; flex-wrap: nowrap; }
 .alerts .panel-head .btnrow .btn { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
-@media (max-width: 640px) { .alerts .panel-head { flex-wrap: wrap; } }
 select, textarea {
   background: var(--card-deep); color: var(--text); border: 1px solid var(--border-strong);
   border-radius: 8px; padding: 5px 9px; font: inherit;
@@ -110,17 +116,21 @@ input[type="search"] {
 textarea { width: 100%; resize: vertical; }
 .chk { color: var(--muted); font-size: 12px; display: flex; gap: 5px; align-items: center; }
 
-.alert-list { max-height: 68vh; overflow-y: auto; }
+.alert-list { }
 .alert {
   border: 1px solid var(--border); border-left-width: 4px; border-radius: 10px;
   padding: 10px 12px; margin-bottom: 10px; background: var(--card-deep);
 }
+.alert:last-child { margin-bottom: 0; }
 .alert.critical { border-left-color: var(--critical); }
 .alert.high { border-left-color: var(--high); }
 .alert.medium { border-left-color: var(--medium); }
 .alert.low { border-left-color: var(--low); }
 .alert.info { border-left-color: var(--info); }
-.alert .row1 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.alert-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.alert-badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.alert-badges .tag { margin-right: 0; }
+.alert-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .alert .sev {
   font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em;
   padding: 1px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border-strong);
@@ -134,7 +144,6 @@ textarea { width: 100%; resize: vertical; }
 .alert .meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; gap: 10px; flex-wrap: wrap; }
 .alert .evid { margin: 6px 0 0; padding: 6px 9px; background: var(--bg); border-radius: 8px; font-size: 11px; font-family: var(--mono); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
 .alert.acked { opacity: .55; }
-.alert button.ack { float: right; }
 
 .check-list .check {
   display: flex; gap: 10px; align-items: baseline; padding: 7px 0;
@@ -147,10 +156,6 @@ textarea { width: 100%; resize: vertical; }
 .check .desc { color: var(--muted); font-size: 12px; }
 .check .ms { margin-left: auto; color: var(--muted); font-size: 11px; font-family: var(--mono); }
 
-.finding-list .finding { padding: 7px 0; border-bottom: 1px dashed var(--border); }
-.finding-list .finding:last-child { border-bottom: 0; }
-.finding .t { font-weight: 600; }
-.finding .d { color: var(--muted); font-size: 12px; }
 .tag {
   display: inline-block; font-size: 10px; text-transform: uppercase; letter-spacing: .07em;
   border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 6px; margin-right: 6px;
@@ -283,12 +288,67 @@ textarea { width: 100%; resize: vertical; }
   margin: 14px 0 4px; padding: 10px 12px; line-height: 1.6;
   border-top: 1px dashed var(--border);
 }
+/* watch_paths editor on the Rules tab */
+.watch-box {
+  margin-top: 14px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card-deep);
+}
+.watch-box p { margin: 0 0 8px; line-height: 1.55; }
+.watch-box textarea { margin-bottom: 8px; font-size: 12px; }
+.watch-box .btnrow { margin-bottom: 8px; align-items: center; }
+.watch-box:first-of-type { margin-top: 0; }
 .removal-note strong { color: var(--text); }
 .removal-note code {
   font-family: var(--mono); font-size: 11px; color: var(--text);
   background: var(--card-deep); border: 1px solid var(--border); border-radius: 4px;
   padding: 1px 4px;
 }
+#exportNote code {
+  font-family: var(--mono); font-size: 11px; color: var(--text);
+  background: var(--card-deep); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 4px; word-break: break-all;
+}
+#exportNote .btn { margin-left: 4px; }
+/* notification switches and severity picks on the Settings tab */
+.notify-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-bottom: 8px; }
+.notify-row .chk { color: var(--text); font-size: 13px; gap: 7px; cursor: pointer; }
+.notify-row .chk input { accent-color: var(--accent); cursor: pointer; }
+.notify-row .chk input:disabled { cursor: default; opacity: .5; }
+.notify-row .sev::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--info);
+}
+.notify-row .sev.critical::before { background: var(--critical); }
+.notify-row .sev.high::before { background: var(--high); }
+.notify-row .sev.medium::before { background: var(--medium); }
+.notify-row .sev.low::before { background: var(--low); }
+#notifyMethod { margin-left: auto; }
+#notifyState { flex: 1 1 100%; }
+/* Resources tab: threshold card row + the two top-consumer tables */
+.res-alert-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 8px; }
+.res-alert-row .chk { color: var(--text); font-size: 13px; gap: 7px; cursor: pointer; }
+.res-alert-row input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+.res-alert-row input[type="number"] {
+  width: 104px; padding: 4px 8px; font: inherit; font-size: 13px;
+  background: var(--card-deep); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 7px;
+}
+.res-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 880px) { .res-grid { grid-template-columns: 1fr; } }
+.res-card {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+  padding: 12px 14px; overflow: hidden;
+}
+.res-card h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.res-table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: auto; }
+.res-table th {
+  text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px;
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.res-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.res-table tr:last-child td { border-bottom: 0; }
+.res-table .num { text-align: right; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.res-table .res-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn.guard-off { color: var(--medium); border-color: var(--medium); }
 .btn.guard-off:hover { color: var(--medium); border-color: var(--medium); }
 .row-action {
@@ -364,7 +424,10 @@ footer { text-align: center; padding: 14px; }
   color: var(--muted); font-size: 11px; text-transform: uppercase;
   letter-spacing: .08em; font-weight: 600;
 }
-.exclusion-table th:not(:first-child), .exclusion-table td:not(:first-child) { width: 118px; }
+.exclusion-table th:not(:first-child), .exclusion-table td:not(:first-child) { width: 112px; }
+/* the row's delete button sits in its own last column, after the four ticks */
+.exclusion-table th:last-child, .exclusion-table td:last-child { width: 54px; }
+.ex-del-cell { text-align: right; white-space: nowrap; }
 .exclusion-table tr:last-child td { border-bottom: 0; }
 .exclusion-table .ex-app {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600;
@@ -374,11 +437,9 @@ footer { text-align: center; padding: 14px; }
   width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;
   vertical-align: middle; display: block;
 }
-/* App cell: name + per-row delete button side by side, so long paths
-   truncate in the name instead of pushing the button away. */
+/* App cell: the name block, so long paths truncate inside it. */
 .ex-app-line { display: flex; align-items: flex-start; gap: 8px; }
 .ex-app-wrap { min-width: 0; flex: 1 1 auto; }
-.ex-app-line .ex-del { flex: none; }
 /* Per-target sub-row: one app+path pair with its own scope ticks */
 .ex-targets > td { border-top: 0; padding-top: 0; padding-bottom: 10px; }
 .ex-targets + tr td { border-top: 0; }
@@ -399,3 +460,33 @@ footer { text-align: center; padding: 14px; }
 .verdict-suspicious { color: var(--high); border-color: var(--high); }
 .verdict-info { color: var(--muted); }
 .plain { font-style: italic; }
+[hidden] { display: none !important; }
+
+/* Simplified 3-tab subnav, setup health strip, and posture preset cards */
+.subnav {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  margin-bottom: 12px;
+}
+.subnav .btn.tab { padding: 5px 12px; font-size: 12px; border-radius: 999px; }
+.setup-health {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 12px; border-radius: 10px;
+  border: 1px solid var(--med); background: rgba(232, 179, 75, .10); font-size: 13px;
+}
+.posture-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px; margin: 12px 0;
+}
+.posture-card {
+  text-align: left; padding: 14px; border-radius: 10px; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, background .15s;
+}
+.posture-card:hover { border-color: var(--accent); }
+.posture-card.active {
+  border-color: var(--accent); background: rgba(99, 102, 241, .10);
+}
+.posture-card strong { font-size: 14px; }
+.posture-card .muted { font-size: 12px; line-height: 1.45; }
+.pill-link { cursor: pointer; text-decoration: none; }
+.pill-link:hover { filter: brightness(1.15); }

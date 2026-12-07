@@ -1,0 +1,144 @@
+Processes: 814 total, 3 running, 811 sleeping, 3396 threads 
+2026/11/30 23:01:12
+Load Avg: 2.44, 2.44, 2.46 
+CPU usage: 6.30% user, 11.95% sys, 81.73% idle 
+SharedLibs: 871M resident, 160M data, 130M linkedit.
+MemRegions: 341324 total, 4714M resident, 495M private, 1583M shared.
+PhysMem: 15G used (2223M wired, 1039M compressor), 927M unused.
+VM: 395T vsize, 57G framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 20714352/29G in, 10557179/15G out.
+Disks: 7191286/206G read, 5416084/118G written.
+
+PID    COMMAND          %CPU POWER
+93978  PackageThumbnail 0.0  0.0  
+92318  tailspind        0.0  0.0  
+92312  SetStoreUpdateSe 0.0  0.0  
+92131  wifivelocityd    0.0  0.0  
+86862  XprotectService  0.0  0.0  
+86848  com.apple.CMExte 0.0  0.0  
+86847  VTDecoderXPCServ 0.0  0.0  
+86846  com.apple.CMExte 0.0  0.0  
+85874  IntelligencePlat 0.0  0.0  
+85615  ReportSystemMemo 0.0  0.0  
+82939  SetStoreUpdateSe 0.0  0.0  
+82931  DockHelper       0.0  0.0  
+77927  mbuseragent      0.0  0.0  
+77593  DataDetectorsSou 0.0  0.0  
+76868  FPCKService      0.0  0.0  
+76867  PerfPowerService 0.0  0.0  
+76567  homeenergyd      0.0  0.0  
+67033  top              0.0  0.0  
+67031  zsh              0.0  0.0  
+67030  mdworker_shared  0.0  0.0  
+67012  mdworker_shared  0.0  0.0  
+67003  mdworker_shared  0.0  0.0  
+66949  mdworker_shared  0.0  0.0  
+66938  com.apple.Safari 0.0  0.0  
+66934  Brave Browser He 0.0  0.0  
+66931  mdworker_shared  0.0  0.0  
+66930  prism-native-hos 0.0  0.0  
+66929  Brave Browser He 0.0  0.0  
+66924  Brave Browser He 0.0  0.0  
+66921  SetStoreUpdateSe 0.0  0.0  
+66920  helpd            0.0  0.0  
+66918  Brave Browser He 0.0  0.0  
+66917  Brave Browser He 0.0  0.0  
+66916  Brave Browser He 0.0  0.0  
+66913  chrome_crashpad_ 0.0  0.0  
+66911  Brave Browser    0.0  0.0  
+66910  ZCode Helper     0.0  0.0  
+66886  ZCode Helper     0.0  0.0  
+66885  ZCode Helper     0.0  0.0  
+66884  ZCode Helper     0.0  0.0  
+66883  ZCode Helper     0.0  0.0  
+66882  ZCode Helper     0.0  0.0  
+66750  rpcsvchost       0.0  0.0  
+66741  com.apple.iCloud 0.0  0.0  
+66739  ZCode Helper     0.0  0.0  
+66723  netbiosd         0.0  0.0  
+66722  IMTransferAgent  0.0  0.0  
+66721  com.apple.Safari 0.0  0.0  
+66700  ZCode Helper     0.0  0.0  
+66697  ZCode Helper     0.0  0.0  
+66696  ZCode Helper     0.0  0.0  
+66693  mdworker_shared  0.0  0.0  
+66691  ZCode Helper     0.0  0.0  
+66690  ZCode Helper (Re 0.0  0.0  
+66686  mdworker_shared  0.0  0.0  
+66683  ZCode Helper     0.0  0.0  
+66680  SetStoreUpdateSe 0.0  0.0  
+66675  ZCode Helper     0.0  0.0  
+66670  ZCode Helper     0.0  0.0  
+66655  chrome_crashpad_ 0.0  0.0  
+Processes: 814 total, 2 running, 812 sleeping, 3398 threads 
+2026/11/30 23:01:13
+Load Avg: 2.44, 2.44, 2.46 
+CPU usage: 6.73% user, 4.66% sys, 88.59% idle 
+SharedLibs: 871M resident, 160M data, 130M linkedit.
+MemRegions: 0 total, 0B resident, 495M private, 1583M shared.
+PhysMem: 15G used (2165M wired, 1039M compressor), 927M unused.
+VM: 395T vsize, 57G framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 20714381/29G in, 10557202/15G out.
+Disks: 7191286/206G read, 5416085/118G written.
+
+PID    COMMAND          %CPU POWER
+406    WindowServer     37.3 42.6 
+66690  ZCode Helper (Re 24.1 24.1 
+66670  ZCode Helper     13.6 15.7 
+67033  top              7.4  7.4  
+66911  Brave Browser    1.2  1.6  
+529    com.apple.AppleU 1.0  1.0  
+528    com.apple.Driver 0.9  1.7  
+66650  ZCode            0.9  0.9  
+784    logioptionsplus_ 0.7  0.8  
+66917  Brave Browser He 0.5  0.6  
+716    NotificationCent 0.5  0.5  
+382    locationd        0.4  0.4  
+377    launchservicesd  0.3  0.3  
+456    clocksyncd       0.3  0.3  
+649    ControlCenter    0.2  0.2  
+772    routined         0.2  0.2  
+410    runningboardd    0.1  0.1  
+19887  adb              0.1  0.1  
+337    fseventsd        0.1  0.1  
+66691  ZCode Helper     0.1  0.1  
+66675  ZCode Helper     0.1  0.1  
+76867  PerfPowerService 0.1  0.1  
+402    corebrightnessd  0.0  0.0  
+66700  ZCode Helper     0.0  0.0  
+66739  ZCode Helper     0.0  0.0  
+473    airportd         0.0  0.0  
+653    Finder           0.0  0.0  
+461    mDNSResponder    0.0  0.1  
+332    logd             0.0  0.0  
+477    symptomsd        0.0  0.0  
+541    gamepolicyd      0.0  0.0  
+547    logioptionsplus_ 0.0  0.0  
+335    UserEventAgent   0.0  0.0  
+348    powerd           0.0  0.0  
+362    mds              0.0  0.0  
+590    audioanalyticsd  0.0  0.0  
+671    fileproviderd    0.0  0.0  
+1      launchd          0.0  0.0  
+371    thermalmonitord  0.0  0.0  
+66916  Brave Browser He 0.0  0.0  
+739    duetexpertd      0.0  0.0  
+400    notifyd          0.0  0.0  
+910    appstoreagent    0.0  0.0  
+700    sharingd         0.0  0.0  
+806    nearbyd          0.0  0.0  
+717    wifip2pd         0.0  0.0  
+615    gamecontrollerd  0.0  0.0  
+800    nsurlsessiond    0.0  0.0  
+9854   remindd          0.0  0.0  
+66934  Brave Browser He 0.0  0.0  
+66924  Brave Browser He 0.0  0.0  
+507    cloudd           0.0  0.0  
+502    mds_stores       0.0  0.0  
+796    photoanalysisd   0.0  0.0  
+516    cameracaptured   0.0  0.0  
+66918  Brave Browser He 0.0  0.0  
+411    loginwindow      0.0  0.0  
+494    mDNSResponderHel 0.0  0.0  
+673    iconservicesagen 0.0  0.0  
+8518   translationd     0.0  0.0  

@@ -519,15 +519,26 @@ func (c *BatteryCollector) linuxVolumes() []map[string]any {
 
 var linuxPrevJiffies = map[int][2]float64{} // per collector instance below
 
-func (c *BatteryCollector) linuxTopApps() []map[string]any {
+// linuxProcSample is one process's instantaneous CPU usage measured across
+// /proc stat jiffies — shared by the battery panel's top-apps list and the
+// energy sampler's attribution basis.
+type linuxProcSample struct {
+	Comm       string
+	CPU        float64 // percent of one core since the previous sample
+	RuntimeSec float64 // seconds since process start
+}
+
+// linuxProcCPU sweeps /proc and returns every process with measurable CPU
+// activity (> 0.5%), updating prev (pid -> (cpu-seconds, ts)) in place.
+func linuxProcCPU(prev map[int][2]float64) []linuxProcSample {
 	const hz = 100.0 // SC_CLK_TCK on stock Linux kernels
 	data, err := os.ReadFile("/proc/uptime")
 	if err != nil {
-		return []map[string]any{}
+		return []linuxProcSample{}
 	}
 	uptime, err2 := strconv.ParseFloat(strings.Fields(string(data))[0], 64)
 	if err2 != nil {
-		return []map[string]any{}
+		return []linuxProcSample{}
 	}
 	now := wtower.Now()
 	type sampleEntry struct {
@@ -564,46 +575,59 @@ func (c *BatteryCollector) linuxTopApps() []map[string]any {
 		starttime, _ := strconv.ParseInt(fields[19], 10, 64)
 		sample[pid] = sampleEntry{commStr, utime + stime, starttime}
 	}
-	var apps []map[string]any
+	var out []linuxProcSample
 	for pid, s := range sample {
-		prev, ok := c.prevJiffies[pid]
-		c.prevJiffies[pid] = [2]float64{float64(s.jiffies), now}
-		if !ok || now-prev[1] < 0.5 {
+		last, ok := prev[pid]
+		prev[pid] = [2]float64{float64(s.jiffies), now}
+		if !ok || now-last[1] < 0.5 {
 			continue
 		}
-		cpu := (float64(s.jiffies) - prev[0]) / hz / (now - prev[1]) * 100
+		cpu := (float64(s.jiffies) - last[0]) / hz / (now - last[1]) * 100
 		if cpu < 0.5 {
 			continue
-		}
-		runtime := math.Max(uptime-float64(s.starttime)/hz, 0)
-		totalSec := int(runtime)
-		h := totalSec / 3600
-		rem := totalSec % 3600
-		m := rem / 60
-		sec := rem % 60
-		var rt string
-		if h >= 24 {
-			rt = fmt.Sprintf("%dd%02d:%02d", h, m, sec)
-		} else if h > 0 {
-			rt = fmt.Sprintf("%d:%02d:%02d", h, m, sec)
-		} else {
-			rt = fmt.Sprintf("%02d:%02d", m, sec)
 		}
 		name := s.comm
 		if len(name) > 40 {
 			name = name[:40]
 		}
+		out = append(out, linuxProcSample{
+			Comm: name, CPU: cpu,
+			RuntimeSec: math.Max(uptime-float64(s.starttime)/hz, 0),
+		})
+	}
+	if len(prev) > 4096 {
+		for k := range prev {
+			delete(prev, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CPU > out[j].CPU })
+	return out
+}
+
+// formatRuntime renders seconds the way the top-apps table always has
+// (verbatim from the old inline block).
+func formatRuntime(sec float64) string {
+	totalSec := int(sec)
+	h := totalSec / 3600
+	rem := totalSec % 3600
+	m := rem / 60
+	s := rem % 60
+	switch {
+	case h >= 24:
+		return fmt.Sprintf("%dd%02d:%02d", h, m, s)
+	case h > 0:
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	default:
+		return fmt.Sprintf("%02d:%02d", m, s)
+	}
+}
+
+func (c *BatteryCollector) linuxTopApps() []map[string]any {
+	var apps []map[string]any
+	for _, s := range linuxProcCPU(c.prevJiffies) {
 		apps = append(apps, map[string]any{
-			"app": name, "cpu": round1(cpu), "runtime": rt})
+			"app": s.Comm, "cpu": round1(s.CPU), "runtime": formatRuntime(s.RuntimeSec)})
 	}
-	if len(c.prevJiffies) > 4096 {
-		c.prevJiffies = map[int][2]float64{}
-	}
-	sort.Slice(apps, func(i, j int) bool {
-		a, _ := apps[i]["cpu"].(float64)
-		b, _ := apps[j]["cpu"].(float64)
-		return a > b
-	})
 	if len(apps) > 8 {
 		apps = apps[:8]
 	}

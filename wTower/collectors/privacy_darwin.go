@@ -127,7 +127,10 @@ func (c *PrivacyMacOS) logStream() {
 			break
 		}
 	}
-	_ = proc.Wait() // reap the stream child (log dies on stop/shutdown)
+	// Reap the stream child (log dies on stop/shutdown). reapProcs, never
+	// a bare Wait: Stop's kill group reaps the same registered Cmd, and two
+	// concurrent Waits on one Cmd are a data race on os/exec internals.
+	c.reapProcs()
 }
 
 func (c *PrivacyMacOS) getFwd() *forwardState {

@@ -56,6 +56,12 @@ type descaleSettings struct {
 	// rules (⚙️ Settings → Folders to scan). Validated at add time against
 	// the guardrails; the engine re-checks every path inside at scan/clean.
 	CustomFolders []string `json:"customFolders,omitempty"`
+	// LogRetentionDays sets how old operation logs in logs/ may grow before
+	// automatic pruning (0 = never auto-delete by age; default 30 days).
+	LogRetentionDays *int `json:"logRetentionDays,omitempty"`
+	// JournalRetentionDays sets how old entries in ~/.wpurge/journal.json may
+	// grow before automatic pruning (0 = never auto-delete by age; default 30 days).
+	JournalRetentionDays *int `json:"journalRetentionDays,omitempty"`
 }
 
 func settingsPath() string {
@@ -115,16 +121,74 @@ const (
 	downloadsAgeDefault = 30
 	downloadsAgeMin     = 1
 	downloadsAgeMax     = 3650
+	logRetentionDefault     = 30
+	logRetentionMax         = 3650
+	journalRetentionDefault = 30
+	journalRetentionMax     = 3650
 )
 
 var (
-	ageMu        sync.Mutex
-	ageLoaded    bool
-	ageCached    int
-	extrasMu     sync.Mutex
-	extrasLoaded bool
-	extrasCached map[string]bool
+	ageMu                  sync.Mutex
+	ageLoaded              bool
+	ageCached              int
+	logRetentionMu         sync.Mutex
+	logRetentionLoaded     bool
+	logRetentionCached     int
+	journalRetentionMu     sync.Mutex
+	journalRetentionLoaded bool
+	journalRetentionCached int
+	extrasMu               sync.Mutex
+	extrasLoaded           bool
+	extrasCached           map[string]bool
 )
+
+// logRetentionDays returns the configured age cutoff (in days) for deleting
+// operation logs in logs/. 0 means never auto-delete by age. Defaults to 30.
+func logRetentionDays() int {
+	logRetentionMu.Lock()
+	defer logRetentionMu.Unlock()
+	if !logRetentionLoaded {
+		logRetentionCached = logRetentionDefault
+		if s := readSettings().LogRetentionDays; s != nil && *s >= 0 && *s <= logRetentionMax {
+			logRetentionCached = *s
+		}
+		logRetentionLoaded = true
+	}
+	return logRetentionCached
+}
+
+// setLogRetentionDays stores the log retention cutoff (0..3650) and updates the cache.
+func setLogRetentionDays(days int) {
+	logRetentionMu.Lock()
+	logRetentionCached = days
+	logRetentionLoaded = true
+	logRetentionMu.Unlock()
+	saveSettings(func(s *descaleSettings) { s.LogRetentionDays = &days })
+}
+
+// journalRetentionDays returns the configured age cutoff (in days) for pruning
+// entries in ~/.wpurge/journal.json. 0 means never auto-delete by age. Defaults to 30.
+func journalRetentionDays() int {
+	journalRetentionMu.Lock()
+	defer journalRetentionMu.Unlock()
+	if !journalRetentionLoaded {
+		journalRetentionCached = journalRetentionDefault
+		if s := readSettings().JournalRetentionDays; s != nil && *s >= 0 && *s <= journalRetentionMax {
+			journalRetentionCached = *s
+		}
+		journalRetentionLoaded = true
+	}
+	return journalRetentionCached
+}
+
+// setJournalRetentionDays stores the journal retention cutoff (0..3650) and updates the cache.
+func setJournalRetentionDays(days int) {
+	journalRetentionMu.Lock()
+	journalRetentionCached = days
+	journalRetentionLoaded = true
+	journalRetentionMu.Unlock()
+	saveSettings(func(s *descaleSettings) { s.JournalRetentionDays = &days })
+}
 
 // downloadsMinAge is the effective age cutoff for rules tagged
 // minAgeSetting "downloads". Defaults to the rule-era 30 days when the

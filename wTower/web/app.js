@@ -9,7 +9,8 @@ const DEST_COLS = ["name", "ip", "apps", "ips", "connections", "open",
 const NUMERIC_SORT_COLS = new Set(["ips", "connections", "open", "seconds",
   "bytes_in", "bytes_out", "last_seen", "pid", "established", "ok", "closed",
   "internal", "external", "count", "ts", "started", "duration_secs",
-  "vstarted", "vended", "span", "active", "sessions", "bytes_total"]);
+  "vstarted", "vended", "span", "active", "sessions", "bytes_total",
+  "share", "drain_pct", "cpu", "expires"]);
 /* sub-table (detail) column lists: declared with the other sort registries
    because the clickSubSort registrations below run during script evaluation */
 const IP_SUB_COLS = [["geo", "Geo"], ["ip", "IP"], ["apps", "Apps"],
@@ -59,7 +60,12 @@ const state = {
   sortLiveSub: { col: null, dir: 1 },          // connections inside a live app group
   sortBlocks: { col: "ts", dir: -1 },
   sortDnsRules: { col: "ts", dir: -1 },
+  blocksRules: [],           // last /api/blocks rules (re-filtered on keystroke)
+  dnsRules: [], dnsLists: [], // last /api/dns payload rows (same)
+  powerApps: [],             // last battery top_apps rows
   sortVisits: { col: "vstarted", dir: -1 },
+  sortEnergy: { col: "share", dir: -1 },
+  energyData: null,
   sortConnSummary: { col: null, dir: 1 },
   sortHistory: { col: "last", dir: -1 },
   sortHistorySub: { col: "last_seen", dir: -1 }, // observations inside a process group
@@ -133,6 +139,53 @@ document.addEventListener("keydown", (event) => {
     open.open = false;
   }
 });
+
+/* The option popovers would be clipped by their panel's overflow:hidden
+   (the report Sections menu had the same problem), so while one is open it
+   is re-anchored in viewport coordinates: pinned under its button, flipped
+   above when the viewport bottom is too close, clamped to both side edges.
+   toggle does not bubble, hence capture; the rAF runs after the instance's
+   own toggle handler has rendered the option list, so the measured height
+   is the populated one. */
+function placeFilterMultiPopover(root) {
+  const options = root.querySelector(".filter-multi-options");
+  if (!options) return;
+  const rect = root.querySelector("summary").getBoundingClientRect();
+  options.style.position = "fixed";
+  let top = rect.bottom + 5;
+  if (top + options.offsetHeight > window.innerHeight - 8 &&
+      rect.top - options.offsetHeight - 5 >= 0) {
+    top = rect.top - options.offsetHeight - 5;
+  }
+  options.style.top = `${Math.max(8, top)}px`;
+  options.style.left =
+    `${Math.min(Math.max(8, rect.left), window.innerWidth - options.offsetWidth - 8)}px`;
+}
+
+document.addEventListener("toggle", (event) => {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement) ||
+      !details.matches("details.filter-multi")) return;
+  if (details.open) {
+    requestAnimationFrame(() => placeFilterMultiPopover(details));
+  } else {
+    const options = details.querySelector(".filter-multi-options");
+    if (options) {
+      options.style.position = "";
+      options.style.top = "";
+      options.style.left = "";
+    }
+  }
+}, true);
+
+/* an open popover follows its button when the page scrolls or resizes */
+function repositionOpenFilterPopovers() {
+  for (const open of document.querySelectorAll("details.filter-multi[open]")) {
+    placeFilterMultiPopover(open);
+  }
+}
+addEventListener("scroll", repositionOpenFilterPopovers, true);
+addEventListener("resize", repositionOpenFilterPopovers);
 
 /* Builds one checkbox filter. When an element with `id` exists it is replaced
    in place (static filter bars in index.html); without one the caller appends
@@ -466,16 +519,24 @@ const VISIBILITY_LABELS = {
   "live-connections-panel": "Live connections",
   "geo-countries-panel": "Connections by country",
   "sites-panel": "Sites & apps",
+  "lan-devices-panel": "LAN devices",
   "connections-panel": "Connection history",
-  "top-apps-panel": "Top apps by traffic",
-  "connection-summary-panel": "Connections by protocol & state",
-  "heatmap-panel": "Activity by hour",
+  "top-apps-panel": "Top apps",
+  "connection-summary-panel": "Protocols & states",
+  "heatmap-panel": "Network activity by hour",
+  "data-heatmap-panel": "Data usage by hour",
+  "energy-apps-heatmap-panel": "App energy by hour",
+  "events-heatmap-panel": "Privacy & file activity by hour",
+  "domains-heatmap-panel": "Top domains by day",
   "visits-panel": "Site visits",
-  "battery-panel": "Battery & power",
+  "battery-panel": "System vitals & power",
+  "energy-panel": "Battery drain",
+  "energy-apps-panel": "Per-app energy",
+  "energy-heatmap-panel": "Energy by hour",
   "privacy-panel": "Privacy events",
-  "files-panel": "File access",
+  "files-panel": "File events",
   "network-panel": "Network events",
-  "system-panel": "System & devices",
+  "system-panel": "System events",
   "blocks-panel": "Firewall rules (block / allow)",
   "dns-panel": "DNS shield",
 };
@@ -487,14 +548,17 @@ const VISIBILITY_LABELS = {
    each tab. The visibility menu below groups its checkboxes by this map. */
 const PANEL_VIEWS = {
   dashboard: ["traffic-totals-panel", "traffic-panel", "live-connections-panel",
-    "top-apps-panel", "connection-summary-panel", "heatmap-panel"],
-  tables: ["geo-countries-panel", "sites-panel", "connections-panel",
-    "visits-panel", "privacy-panel", "files-panel", "network-panel",
-    "blocks-panel", "dns-panel"],
-  system: ["battery-panel", "system-panel"],
+    "top-apps-panel", "connection-summary-panel"],
+  network: ["geo-countries-panel", "sites-panel", "lan-devices-panel", "connections-panel", "visits-panel"],
+  events: ["privacy-panel", "files-panel", "network-panel", "system-panel"],
+  protection: ["blocks-panel", "dns-panel"],
+  system: ["energy-panel", "battery-panel", "energy-apps-panel"],
+  heatmaps: ["heatmap-panel", "data-heatmap-panel", "energy-apps-heatmap-panel",
+    "events-heatmap-panel", "domains-heatmap-panel", "energy-heatmap-panel"],
 };
 const PANEL_VIEW_LABELS = {
-  dashboard: "Dashboard", tables: "Tables", system: "System",
+  dashboard: "Dashboard", network: "Network", events: "Events",
+  protection: "Protection", system: "Battery & Power", heatmaps: "Heatmaps",
 };
 
 async function loadTableVisibility() {
@@ -923,7 +987,7 @@ function defaultDashboardLayout() {
   return {
     order: defaultPanelOrder(),
     widths,
-    heights: { "connection-summary-panel": 461 },
+    heights: {},
     locked: false,
     collapsed: Object.fromEntries(Object.keys(VISIBILITY_LABELS).map((id) => [id, false])),
   };
@@ -931,9 +995,11 @@ function defaultDashboardLayout() {
 
 function defaultPanelOrder() {
   return ["traffic-totals-panel", "traffic-panel", "live-connections-panel",
-    "geo-countries-panel", "sites-panel",
+    "geo-countries-panel", "sites-panel", "lan-devices-panel",
     "connections-panel", "top-apps-panel", "connection-summary-panel",
-    "heatmap-panel", "visits-panel", "battery-panel",
+    "heatmap-panel", "data-heatmap-panel", "energy-apps-heatmap-panel",
+    "events-heatmap-panel", "domains-heatmap-panel", "visits-panel", "energy-panel", "battery-panel",
+    "energy-apps-panel", "energy-heatmap-panel",
     "privacy-panel", "files-panel", "network-panel", "system-panel", "blocks-panel",
     "dns-panel"];
 }
@@ -1167,9 +1233,20 @@ async function getJSON(url) {
   return r.json();
 }
 
+async function postJSON(url, body) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.json();
+}
+
 async function loadStatus() {
   try {
     const s = await getJSON("/api/status");
+    state.platform = s.platform || "";
     $("hostline").innerHTML =
       `<b>${esc(s.hostname)}</b> · ${esc(s.platform)} · user <b>${esc(s.user)}</b>` +
       (s.root ? ' · <span style="color:var(--amber)">elevated</span>' : "");
@@ -1177,7 +1254,8 @@ async function loadStatus() {
       const st = c.status.state;
       const dot = st === "active" ? "dot-on" : st === "degraded" ? "dot-deg"
         : st === "idle" ? "dot-deg" : st === "error" ? "dot-err" : "dot-off";
-      const title = `${c.description}\n${c.status.detail || ""}` +
+      const title = `${c.name} (${st})\n${c.description}` +
+        (c.status.detail ? `\n${c.status.detail}` : "") +
         (c.enabled ? "\n\nclick to turn OFF" : "\n\nclick to turn ON");
       // a privilege-blocked files chip offers the one-time grant instead of
       // a plain toggle (clicking it again would just fail the same way)
@@ -1187,7 +1265,7 @@ async function loadStatus() {
         `data-category="${esc(c.category)}" data-enabled="${c.enabled}" ` +
         (unpriv ? `data-files-grant="1" ` : "") +
         `title="${esc(title)}">` +
-        `<span class="dot ${dot}"></span><b>${esc(c.name)}</b> ${esc(st)}</span>`;
+        `<span class="dot ${dot}"></span><b>${esc(c.name)}</b></span>`;
     });
     for (const d of s.android_devices || []) {
       chips.push(`<span class="chip"><span class="dot dot-on"></span><b>android</b> ${esc(d)}</span>`);
@@ -1502,6 +1580,22 @@ $("tbl-live-conns").addEventListener("click", (event) => {
 multiFilters["app-live-conns"] = createMultiFilter("app-live-conns", {
   allLabel: "All apps", live: true, onChange: renderLiveConnections });
 $("scope-live-conns").addEventListener("change", renderLiveConnections);
+$("protocol-live-conns").addEventListener("change", renderLiveConnections);
+$("filter-blocks").addEventListener("input", renderBlocks);
+$("clear-blocks-filters").addEventListener("click", () => {
+  $("filter-blocks").value = "";
+  renderBlocks();
+});
+$("filter-dns").addEventListener("input", () => {
+  renderDNSRules(state.dnsRules || []);
+  renderDNSLists(state.dnsLists || []);
+});
+$("clear-dns-filters").addEventListener("click", () => {
+  $("filter-dns").value = "";
+  renderDNSRules(state.dnsRules || []);
+  renderDNSLists(state.dnsLists || []);
+});
+$("filter-power").addEventListener("input", renderPowerTable);
 multiFilters["geo-live-conns"] = createMultiFilter("geo-live-conns", {
   allLabel: "All countries", live: true,
   onChange: () => { refreshLiveCityOptions(); renderLiveConnections(); } });
@@ -1627,6 +1721,7 @@ $("clear-sites-filters").addEventListener("click", () => {
 $("clear-live-connection-filters").addEventListener("click", () => {
   $("filter-live-conns").value = "";
   $("scope-live-conns").value = "";
+  $("protocol-live-conns").value = "";
   for (const id of ["app-live-conns", "geo-live-conns",
                     "geo-city-live-conns", "state-live-conns"]) {
     multiFilters[id].clear();
@@ -1657,8 +1752,14 @@ async function loadLiveConnections() {
 }
 
 function renderConnectionSummary() {
+  const scope = $("scope-conn-summary")?.value || "";
   const counts = new Map();
   for (const connection of state.liveConnections || []) {
+    if (scope === "internal") {
+      if (connection.scope !== "lan" && connection.scope !== "loopback") continue;
+    } else if (scope && connection.scope !== scope) {
+      continue;
+    }
     const protocol = String(connection.proto || "Other").toUpperCase();
     const stateName = String(connection.state || "Info").toUpperCase();
     const key = `${protocol}\u0000${stateName}`;
@@ -1806,6 +1907,7 @@ function sortValueOf(row, col) {
     case "state": return String(row.state ?? "").toLowerCase();
     // blocks columns
     case "ts": return row.ts;
+    case "expires": return row.expires_at ?? 0;
     case "action": return String(row.action ?? "block").toLowerCase();
     case "type": return String(row.type ?? "").toLowerCase();
     case "target": return String(row.value ?? "").toLowerCase();
@@ -2382,6 +2484,8 @@ function renderLiveConnections() {
     if (scope && (scope === "internal"
         ? connectionScope(connection) !== "internal"
         : connection.scope !== scope)) return false;
+    const protoSel = $("protocol-live-conns").value;
+    if (protoSel && String(connection.proto || "").toUpperCase() !== protoSel) return false;
     if (geoSel.size &&
         !(connection.geo_cc ? geoSel.has(connection.geo_cc)
                             : geoSel.has(liveNoGeo))) {
@@ -2502,6 +2606,9 @@ async function loadTraffic() {
     const t = await getJSON("/api/traffic");
     const hist = t.history || [];
     state.trafficHistory = hist;
+    // loopback counters are platform-dependent (Windows reports none), so the
+    // Local box is only tickable while the chart window holds some
+    $("traffic-series-local").disabled = !hist.some(hasLocalTraffic);
     if (hist.length) {
       const latest = hist[hist.length - 1];
       $("card-rx").textContent = fmtRate(latest.in);
@@ -2512,7 +2619,8 @@ async function loadTraffic() {
       renderTrafficTotals();
     }
     drawChart(hist, chartHover);
-    renderTopApps(t.app_rates || {}, t.app_connections || {});
+    state.trafficSnapshot = t;
+    renderTopApps();
   } catch (e) {
     console.warn("traffic", e);
     if (state.trafficTotals === null) {
@@ -2552,16 +2660,43 @@ $("traffic-range").addEventListener("change", async () => {
   }
 });
 
-function renderTopApps(rates, appConnections) {
+function scopedTrafficMap(allMap, byScope, scope, isRate) {
+  if (!scope) return allMap || {};
+  const src = byScope || {};
+  if (scope !== "internal") return src[scope] || {};
+  const merged = {};
+  for (const part of [src.lan || {}, src.loopback || {}]) {
+    for (const [app, val] of Object.entries(part)) {
+      if (isRate) {
+        const cur = merged[app] || { in: 0, out: 0 };
+        merged[app] = { in: cur.in + (val.in || 0), out: cur.out + (val.out || 0) };
+      } else {
+        merged[app] = (merged[app] || 0) + val;
+      }
+    }
+  }
+  return merged;
+}
+
+function renderTopApps() {
+  const t = state.trafficSnapshot || {};
+  const scope = $("scope-top-apps")?.value || "";
+  const rates = scopedTrafficMap(t.app_rates, t.app_rates_by_scope, scope, true);
+  const appConnections = scopedTrafficMap(t.app_connections, t.app_connections_by_scope, scope, false);
   const rows = Object.entries(rates)
     .map(([app, r]) => [app, (r.in || 0) + (r.out || 0), r])
+    .filter((r) => r[1] > 0)
     .sort((a, b) => b[1] - a[1]).slice(0, 10);
   if (!rows.length && Object.keys(appConnections).length) {
     const connectionRows = Object.entries(appConnections)
       .sort((a, b) => b[1] - a[1]).slice(0, 10);
+    const note = scope
+      ? `no active ${scope} byte throughput right now; showing apps by active connections`
+      : state.platform === "windows"
+        ? "per-process byte counters are unavailable on Windows; showing apps by active connections"
+        : "no active byte throughput right now; showing apps by active connections";
     $("top-apps").innerHTML =
-      '<div class="empty">per-process byte counters are unavailable on Windows; ' +
-      'showing apps by active connections</div>' +
+      `<div class="empty">${note}</div>` +
       connectionRows.map(([app, count]) => `
         <div class="row">
           <div class="name"><span>${esc(app)}</span>
@@ -2572,7 +2707,14 @@ function renderTopApps(rates, appConnections) {
   }
   const max = Math.max(...rows.map((r) => r[1]), 1);
   const el = $("top-apps");
-  if (!rows.length) { el.innerHTML = '<div class="empty">no per-process traffic data on this platform</div>'; return; }
+  if (!rows.length) {
+    el.innerHTML = scope
+      ? `<div class="empty">no ${esc(scope)} per-process traffic right now</div>`
+      : state.platform === "windows"
+        ? '<div class="empty">no per-process traffic data on Windows</div>'
+        : '<div class="empty">no active per-process traffic right now</div>';
+    return;
+  }
   el.innerHTML = rows.map(([app, total, r]) => `
     <div class="row">
       <div class="name"><span>${esc(app)}</span>
@@ -2583,6 +2725,8 @@ function renderTopApps(rates, appConnections) {
       </div>
     </div>`).join("");
 }
+$("scope-top-apps")?.addEventListener("change", renderTopApps);
+$("scope-conn-summary")?.addEventListener("change", renderConnectionSummary);
 
 async function loadSummary() {
   try {
@@ -2608,6 +2752,48 @@ function bumpEventCard() {
 const CHART_HEIGHT = 130;
 const chartPad = { l: 60, r: 12, t: 10, b: 20 };
 
+/* The chart's series, each behind one head checkbox whose swatch is its
+   legend entry. The y-scale, the lines and the hover chip all follow the
+   ticked set; "local" is loopback (dashed, no fill). */
+const CHART_SERIES = [
+  { box: "traffic-series-down", readout: "↓", css: "--accent", keys: ["in"], filled: true },
+  { box: "traffic-series-up", readout: "↑", css: "--green", keys: ["out"], filled: true },
+  { box: "traffic-series-local", readout: "local", css: "--dim", keys: ["local_in", "local_out"] },
+];
+
+const hasLocalTraffic = (point) => (point.local_in || 0) > 0 || (point.local_out || 0) > 0;
+
+/* The ticked set survives refreshes and app restarts: the launcher's WebView
+   keeps localStorage (the same store the view switch reads back). */
+const SERIES_STORE_KEY = "wtower.traffic-series";
+
+function saveChartSeries() {
+  try {
+    localStorage.setItem(SERIES_STORE_KEY, JSON.stringify(
+      Object.fromEntries(CHART_SERIES.map((s) => [s.box, $(s.box).checked]))));
+  } catch { /* private mode */ }
+}
+
+function loadChartSeries() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SERIES_STORE_KEY) || "{}");
+    for (const s of CHART_SERIES) {
+      if (typeof saved[s.box] === "boolean") $(s.box).checked = saved[s.box];
+    }
+  } catch { /* missing or corrupt: keep the defaults */ }
+}
+loadChartSeries();
+
+function chartSeriesShown(series) {
+  const box = $(series.box);
+  return box.checked && !box.disabled;
+}
+
+// a series reads as one number in the hover chip: its sample keys summed
+function chartSeriesValue(point, series) {
+  return series.keys.reduce((sum, key) => sum + (point[key] || 0), 0);
+}
+
 function withAlpha(color, alpha) {
   if (/^#[0-9a-f]{6}$/i.test(color)) {
     const r = parseInt(color.slice(1, 3), 16);
@@ -2626,8 +2812,14 @@ function fmtClock(ts) {
 function chartGeometry(hist) {
   const cv = $("chart");
   const w = cv.clientWidth, h = CHART_HEIGHT;
+  // the y-scale follows the ticked series only: hiding Local (loopback can
+  // dwarf internet traffic) lets download/upload use the full height
+  const keys = [];
+  for (const series of CHART_SERIES) {
+    if (chartSeriesShown(series)) keys.push(...series.keys);
+  }
   const max = Math.max(...hist.map((p) =>
-    Math.max(p.in, p.out, p.local_in || 0, p.local_out || 0)), 1);
+    Math.max(...keys.map((key) => p[key] || 0))), 1);
   const X = (i) => chartPad.l + (i / Math.max(1, hist.length - 1)) * (w - chartPad.l - chartPad.r);
   const Y = (v) => h - chartPad.b - (v / max) * (h - chartPad.t - chartPad.b);
   return { cv, w, h, max, X, Y };
@@ -2643,8 +2835,6 @@ function drawChart(hist, hoverIndex = -1) {
   g.clearRect(0, 0, w, h);
   if (hist.length < 2) return;
   const styles = getComputedStyle(document.documentElement);
-  const accent = styles.getPropertyValue("--accent").trim();
-  const green = styles.getPropertyValue("--green").trim();
   // horizontal grid + rate labels
   g.strokeStyle = styles.getPropertyValue("--line").trim();
   g.fillStyle = styles.getPropertyValue("--dim").trim();
@@ -2662,39 +2852,40 @@ function drawChart(hist, hoverIndex = -1) {
     const lx = Math.min(Math.max(X(idx), chartPad.l + 18), w - chartPad.r - 18);
     g.fillText(fmtClock(hist[idx].ts), lx, h - 6);
   }
-  // soft area fill + line per series
-  const series = (key, color) => {
-    const baseline = h - chartPad.b;
-    const grad = g.createLinearGradient(0, chartPad.t, 0, baseline);
-    grad.addColorStop(0, withAlpha(color, 0.22));
-    grad.addColorStop(1, withAlpha(color, 0));
+  const shown = CHART_SERIES.filter(chartSeriesShown);
+  if (!shown.length) {
+    g.fillStyle = styles.getPropertyValue("--dim").trim();
+    g.font = "12px sans-serif"; g.textAlign = "center";
+    g.fillText("no series ticked — tick Download, Upload or Local above", w / 2, h / 2);
+    return;
+  }
+  // one polyline per sample key: internet series get a soft area fill + line,
+  // loopback dashed thin lines
+  const trace = (key) => {
     g.beginPath();
-    hist.forEach((p, i) => i ? g.lineTo(X(i), Y(p[key])) : g.moveTo(X(0), Y(p[key])));
-    g.lineTo(X(hist.length - 1), baseline);
-    g.lineTo(X(0), baseline);
-    g.closePath();
-    g.fillStyle = grad;
-    g.fill();
-    g.strokeStyle = color; g.lineWidth = 1.6;
-    g.lineJoin = "round"; g.lineCap = "round";
-    g.beginPath();
-    hist.forEach((p, i) => i ? g.lineTo(X(i), Y(p[key])) : g.moveTo(X(0), Y(p[key])));
-    g.stroke();
+    hist.forEach((p, i) => i ? g.lineTo(X(i), Y(p[key] || 0))
+                            : g.moveTo(X(0), Y(p[key] || 0)));
   };
-  series("in", accent);
-  series("out", green);
-  // loopback series: dashed thin lines, only when the platform reports it
-  const hasLocal = hist.some((p) => (p.local_in || 0) > 0 || (p.local_out || 0) > 0);
-  if (hasLocal) {
-    const dim = styles.getPropertyValue("--dim").trim();
+  for (const series of shown) {
+    const color = styles.getPropertyValue(series.css).trim();
     g.save();
-    g.setLineDash([4, 4]);
-    g.lineWidth = 1;
-    g.strokeStyle = dim;
-    for (const key of ["local_in", "local_out"]) {
-      g.beginPath();
-      hist.forEach((p, i) => i ? g.lineTo(X(i), Y(p[key] || 0))
-                              : g.moveTo(X(0), Y(p[key] || 0)));
+    g.lineJoin = "round"; g.lineCap = "round";
+    g.setLineDash(series.filled ? [] : [4, 4]);
+    for (const key of series.keys) {
+      if (series.filled) {
+        const baseline = h - chartPad.b;
+        const grad = g.createLinearGradient(0, chartPad.t, 0, baseline);
+        grad.addColorStop(0, withAlpha(color, 0.22));
+        grad.addColorStop(1, withAlpha(color, 0));
+        trace(key);
+        g.lineTo(X(hist.length - 1), baseline);
+        g.lineTo(X(0), baseline);
+        g.closePath();
+        g.fillStyle = grad;
+        g.fill();
+      }
+      trace(key);
+      g.strokeStyle = color; g.lineWidth = series.filled ? 1.6 : 1;
       g.stroke();
     }
     g.restore();
@@ -2708,18 +2899,14 @@ function drawChart(hist, hoverIndex = -1) {
     g.lineTo(X(hoverIndex), h - chartPad.b);
     g.stroke();
     g.setLineDash([]);
-    for (const [key, color] of [["in", accent], ["out", green]]) {
-      g.fillStyle = color;
-      g.beginPath();
-      g.arc(X(hoverIndex), Y(hist[hoverIndex][key]), 3, 0, Math.PI * 2);
-      g.fill();
+    for (const series of shown) {
+      g.fillStyle = styles.getPropertyValue(series.css).trim();
+      for (const key of series.keys) {
+        g.beginPath();
+        g.arc(X(hoverIndex), Y(hist[hoverIndex][key] || 0), 3, 0, Math.PI * 2);
+        g.fill();
+      }
     }
-  }
-  g.textAlign = "left"; g.fillStyle = accent; g.fillText("↓ in", chartPad.l + 4, chartPad.t + 8);
-  g.fillStyle = green; g.fillText("↑ out", chartPad.l + 44, chartPad.t + 8);
-  if (hasLocal) {
-    g.fillStyle = styles.getPropertyValue("--dim").trim();
-    g.fillText("local (dashed)", chartPad.l + 86, chartPad.t + 8);
   }
 }
 
@@ -2734,6 +2921,8 @@ let chartHover = -1;
 chartCanvas.addEventListener("pointermove", (event) => {
   const hist = state.trafficHistory;
   if (hist.length < 2) return;
+  const shown = CHART_SERIES.filter(chartSeriesShown);
+  if (!shown.length) return; // nothing ticked: no crosshair, no chip
   const rect = chartCanvas.getBoundingClientRect();
   const usable = rect.width - chartPad.l - chartPad.r;
   if (usable <= 0) return;
@@ -2743,19 +2932,19 @@ chartCanvas.addEventListener("pointermove", (event) => {
   chartHover = index;
   drawChart(hist, index);
   const point = hist[index];
-  chartTooltip.innerHTML = `<b>${fmtClock(point.ts)}</b>` +
-    ` <span style="color:var(--accent)">↓ ${esc(fmtRate(point.in))}</span>` +
-    ` <span style="color:var(--green)">↑ ${esc(fmtRate(point.out))}</span>` +
-    ((point.local_in || 0) > 0 || (point.local_out || 0) > 0
-      ? ` <span style="color:var(--dim)">local ${esc(fmtRate((point.local_in || 0) + (point.local_out || 0)))}</span>`
-      : "");
+  chartTooltip.innerHTML = `<b>${fmtClock(point.ts)}</b>` + shown.map((series) =>
+    ` <span style="color:var(${series.css})">${series.readout} ${esc(fmtRate(chartSeriesValue(point, series)))}</span>`).join("");
   chartTooltip.hidden = false;
   const { cv, X, Y } = chartGeometry(hist);
   const half = chartTooltip.offsetWidth / 2;
   chartTooltip.style.left = `${Math.max(half + 2, Math.min(cv.clientWidth - half - 2, X(index)))}px`;
   // keep the chip inside the panel: peaks flip it below the sample point
-  // (Y() is canvas-relative; the tooltip is positioned within the panel)
-  const pointY = cv.offsetTop + Math.min(Y(point.in), Y(point.out));
+  // (Y() is canvas-relative; the tooltip is positioned within the panel). It
+  // rides the highest internet line, or the loopback ones if neither is ticked
+  const internet = shown.filter((series) => series.filled);
+  const pointY = cv.offsetTop + (internet.length
+    ? Math.min(...internet.map((series) => Y(chartSeriesValue(point, series))))
+    : Y(chartSeriesValue(point, shown[0])));
   const flip = pointY - chartTooltip.offsetHeight - 12 < 0;
   chartTooltip.style.top = `${flip ? pointY + 16 : pointY - 10}px`;
   chartTooltip.style.transform = flip ? "translate(-50%, 0)" : "translate(-50%, -100%)";
@@ -2765,13 +2954,25 @@ chartCanvas.addEventListener("pointerleave", () => {
   chartTooltip.hidden = true;
   drawChart(state.trafficHistory, -1);
 });
+// the head checkboxes pick the chart's series (session-only, like the other
+// panel filters); a toggle redraws from the samples already in hand
+for (const series of CHART_SERIES) {
+  $(series.box).addEventListener("change", () => {
+    saveChartSeries();
+    drawChart(state.trafficHistory, chartHover);
+  });
+}
 
 // redraw on window resize instead of waiting for the next traffic poll
 let chartResizeFrame = 0;
 window.addEventListener("resize", () => {
   cancelAnimationFrame(chartResizeFrame);
-  chartResizeFrame = requestAnimationFrame(() =>
-    drawChart(state.trafficHistory, chartHover));
+  chartResizeFrame = requestAnimationFrame(() => {
+    drawChart(state.trafficHistory, chartHover);
+    if (state.energyData && state.mainView === "system") {
+      drawEnergyChart(state.energyData);
+    }
+  });
 });
 
 /* ---------------------------------------------------------------- SSE -- */
@@ -2871,21 +3072,26 @@ async function loadBattery() {
         <div class="vol-sub dim">${esc(v.used)} / ${esc(v.total)}</div>
       </div>`;
     }).join("") || '<div class="dim" style="font-size:11px">no volumes</div>';
-    const summary = [battLine !== "none" ? `battery ${battLine}` : null,
-                     b.mem_percent != null ? `RAM ${b.mem_percent}%` : null,
-                     b.disk_percent != null ? `disk ${b.disk_percent}%` : null]
-      .filter(Boolean).join(" · ");
-    $("battery-summary").textContent = summary;
     $("battery-assertions").innerHTML = (b.assertions || []).map((a) =>
       `<span class="chip chip-mini" title="${esc(a.detail || "")}">` +
       `<b>${esc(a.app)}</b> ${esc(a.type)}</span>`).join("") ||
       '<span class="dim" style="font-size:11px">no sleep-prevention assertions active</span>';
-    const tb = $("tbl-power").tBodies[0];
-    tb.innerHTML = (b.top_apps || []).map((a) =>
-      `<tr><td>${esc(a.app)}</td><td>${a.cpu}</td>` +
-      `<td class="mono dim">${esc(a.runtime || "-")}</td></tr>`).join("") ||
-      '<tr><td colspan="3" class="dim">no significant power consumers right now</td></tr>';
+    state.powerApps = b.top_apps || [];
+    renderPowerTable();
   } catch (e) { console.warn("battery", e); }
+}
+
+/* Power table re-filters from the cached rows on keystroke. */
+function renderPowerTable() {
+  const q = ($("filter-power")?.value || "").trim().toLowerCase();
+  const rows = (state.powerApps || []).filter((a) =>
+    !q || String(a.app || "").toLowerCase().includes(q));
+  const tb = $("tbl-power").tBodies[0];
+  tb.innerHTML = rows.map((a) =>
+    `<tr><td>${esc(a.app)}</td><td class="num">${a.cpu}</td>` +
+    `<td class="num mono dim">${esc(a.runtime || "-")}</td></tr>`).join("") ||
+    (q ? '<tr><td colspan="3" class="dim">no apps match this filter</td></tr>'
+       : '<tr><td colspan="3" class="dim">no significant power consumers right now</td></tr>');
 }
 
 /* Thermal readout: a "temp" detail row plus a banner when the machine
@@ -3009,6 +3215,240 @@ $("purge-btn").addEventListener("click", async () => {
 });
 
 /* ------------------------------------------------------------- blocking -- */
+
+/* "Expires" cell for the firewall/DNS rule tables: an em-dash for permanent
+   rules, a ticking countdown for temporary ones (tickExpiryCells rewrites
+   the text every second from data-expires; the absolute deadline rides in
+   the tooltip). */
+function expiryCellHTML(r) {
+  if (!r.expires_at || r.expires_at <= 0) return '<td class="dim">&mdash;</td>';
+  const remain = r.expires_at - Date.now() / 1000;
+  return `<td class="conn-duration" data-expires="${r.expires_at}"` +
+    ` title="expires ${esc(fmtTime(r.expires_at))}">` +
+    `${remain <= 0 ? "lifting\u2026" : fmtDuration(remain)}</td>`;
+}
+
+/* Temporary-rule countdowns tick every second straight from the DOM — same
+   trick as tickConnectionDurations; the 5s loadBlocks/loadDNS polls
+   reconcile the rows themselves (the reaper lifts them server-side). */
+function tickExpiryCells() {
+  if (document.hidden) return;
+  const now = Date.now() / 1000;
+  for (const cell of document.querySelectorAll(".conn-duration[data-expires]")) {
+    const remain = parseFloat(cell.dataset.expires) - now;
+    cell.textContent = remain <= 0 ? "lifting\u2026" : fmtDuration(remain);
+  }
+}
+
+/* provenance badge for auto-added (whawk) rules — the tooltip carries the
+   reason/alert context the API stored with the rule */
+function ruleSourceBadge(r) {
+  if (r.source !== "whawk") return "";
+  const tip = "added by wHawk" +
+    (r.reason ? " — " + r.reason : "") +
+    (r.alert_id ? ` (alert ${r.alert_id})` : "");
+  return `<span class="badge b-file" title="${esc(tip)}">whawk</span> `;
+}
+
+let lanDevicesCache = [];
+
+function renderLANDevices() {
+  const tb = $("tbl-lan-devices")?.tBodies[0];
+  if (!tb) return;
+  // An open inline rename owns the table: a background reload must not wipe
+  // the field while the user is typing. The edit re-renders when it ends.
+  if (tb.querySelector(".lan-rename-form")) return;
+  const st = $("lan-status-filter")?.value || "all";
+  const q = ($("lan-search")?.value || "").trim().toLowerCase();
+  const list = lanDevicesCache.filter((d) => {
+    if (st === "online" && !d.online) return false;
+    if (st === "offline" && d.online) return false;
+    if (!q) return true;
+    return [d.ip, d.mac, d.hostname, d.custom_name, d.vendor, d.role]
+      .some((v) => String(v || "").toLowerCase().includes(q));
+  });
+  if ($("lan-devices-count")) $("lan-devices-count").textContent = String(list.length);
+  tb.innerHTML = list.map((d) => {
+    const disp = d.custom_name || d.hostname || "—";
+    const macBadge = d.randomized_mac ? ' <span class="badge b-priv" title="Randomized / private MAC">priv</span>' : "";
+    const roleBadge = d.role === "gateway" ? '<span class="badge b-net">gateway</span>'
+      : d.role === "self" ? '<span class="badge b-file">this host</span>' : '<span class="dim">—</span>';
+    const dot = d.online ? '<span style="color:var(--green)" title="online">●</span> ' : '<span class="dim" title="offline">○</span> ';
+    // Rows found by probing carry no hardware address (their key is "ip:<addr>")
+    const macCell = d.mac.startsWith("ip:")
+      ? '<span class="dim" title="found by probing — macOS hides its hardware address until Local Network access is allowed">unknown</span>' : esc(d.mac);
+    return `<tr>
+      <td title="${esc(d.hostname || d.custom_name)}">${dot}<b>${esc(disp)}</b></td>
+      <td class="mono">${esc(d.ip)}</td>
+      <td class="mono">${macCell}${macBadge}</td>
+      <td>${esc(d.vendor || "—")}</td>
+      <td>${roleBadge}</td>
+      <td class="dim">${esc(fmtTime(d.first_seen))}</td>
+      <td class="dim">${esc(fmtTime(d.last_seen))}</td>
+      <td>
+        <button class="purge-btn lan-rename" data-mac="${esc(d.mac)}" data-cur="${esc(d.custom_name)}" data-host="${esc(d.hostname)}">rename</button>
+        <button class="purge-btn lan-forget" data-mac="${esc(d.mac)}">forget</button>
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="8" class="dim">no matching LAN devices</td></tr>';
+  for (const b of tb.querySelectorAll(".lan-rename")) {
+    b.addEventListener("click", () => startLANRename(b));
+  }
+  for (const b of tb.querySelectorAll(".lan-forget")) {
+    b.addEventListener("click", async () => {
+      await postJSON("/api/lan/devices", { action: "forget", mac: b.dataset.mac });
+      loadLANDevices();
+    });
+  }
+}
+
+// Rename edits the name in place. It must not use prompt(): the native
+// launcher window (WKWebView) implements no JS text-input panel, so prompt()
+// returns null there and the rename would silently do nothing.
+function startLANRename(btn) {
+  const label = btn.closest("tr")?.cells[0]?.querySelector("b");
+  if (!label) return;
+  const { mac } = btn.dataset;
+  // The field holds the custom name only; the host name is the placeholder,
+  // so saving it empty means "go back to the host name".
+  label.hidden = true;
+  const form = document.createElement("form");
+  form.className = "lan-rename-form";
+  form.innerHTML = `<input aria-label="Device name" maxlength="64" value="${esc(btn.dataset.cur || "")}" placeholder="${esc(btn.dataset.host || "")}">
+    <button type="submit" class="purge-btn">save</button>
+    <button type="button" class="purge-btn lan-rename-cancel">cancel</button>`;
+  label.insertAdjacentElement("afterend", form);
+  const input = form.querySelector("input");
+  const close = () => {
+    form.remove();
+    label.hidden = false;
+    renderLANDevices();
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    form.remove();
+    label.hidden = false;
+    try {
+      await postJSON("/api/lan/devices", { action: "rename", mac, name });
+    } finally {
+      loadLANDevices();
+    }
+  });
+  form.querySelector(".lan-rename-cancel").addEventListener("click", close);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") close();
+  });
+  input.focus();
+  input.select();
+}
+
+async function loadLANDevices() {
+  if (!$("tbl-lan-devices")) return;
+  try {
+    const d = await getJSON("/api/lan/devices");
+    lanDevicesCache = d.devices || [];
+    if ($("lan-note-new")) $("lan-note-new").checked = !!d.note_new_devices;
+    showLANMacNotice(!!d.mac_hidden);
+    renderLANDevices();
+  } catch { /* non-fatal */ }
+}
+
+// macOS withholds the neighbor table — and with it every MAC — until the app
+// that launched wTower is allowed Local Network access. The backend flags it
+// (mac_hidden) and rescans on its own once the grant lands, right after the
+// Allow prompt, so while the flag is up the table is simply re-read.
+let lanHiddenPoll = null;
+
+function showLANMacNotice(hidden) {
+  if ($("lan-mac-notice")) $("lan-mac-notice").hidden = !hidden;
+  if (!hidden) { stopLANHiddenPoll(); return; }
+  if (lanHiddenPoll !== null || !$("tbl-lan-devices")) return;
+  const startedAt = Date.now();
+  lanHiddenPoll = setInterval(() => {
+    // the backend stops waiting after three minutes; so does this
+    if (Date.now() - startedAt > 210000) stopLANHiddenPoll();
+    else loadLANDevices();
+  }, 3000);
+}
+
+function stopLANHiddenPoll() {
+  if (lanHiddenPoll !== null) clearInterval(lanHiddenPoll);
+  lanHiddenPoll = null;
+}
+
+$("lan-mac-notice-open")?.addEventListener("click", () => {
+  postJSON("/api/lan/devices", { action: "open_lan_settings" }).catch(() => {});
+});
+
+$("lan-scan-btn")?.addEventListener("click", async () => {
+  const btn = $("lan-scan-btn");
+  // a scan rebuilds the list from scratch: devices it doesn't see are dropped
+  // until they answer again, while custom names follow the device back
+  if (!confirm("Scan the LAN?\n\nThe list is rebuilt from scratch — devices " +
+      "the scan doesn't see are dropped until they answer again. Your custom " +
+      "names are kept and follow the devices.")) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "scanning\u2026";
+  try {
+    const d = await postJSON("/api/lan/devices", { action: "scan" });
+    lanDevicesCache = d.devices || [];
+    showLANMacNotice(!!d.mac_hidden);
+    renderLANDevices();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+$("lan-status-filter")?.addEventListener("change", renderLANDevices);
+$("lan-search")?.addEventListener("input", renderLANDevices);
+$("lan-note-new")?.addEventListener("change", async (e) => {
+  await postJSON("/api/lan/devices", { action: "note_new", enabled: !!e.target.checked });
+});
+
+async function loadProfiles() {
+  const wrap = $("profiles-list");
+  if (!wrap) return;
+  try {
+    const d = await getJSON("/api/profiles");
+    const active = d.active || "home";
+    wrap.innerHTML = (d.profiles || []).map((p) => {
+      const isAct = p.name === active;
+      const count = (p.block_count || 0) + (p.dns_count || 0);
+      const cls = isAct ? "purge-btn active" : "purge-btn";
+      const del = !p.builtin && !isAct
+        ? `<span class="profile-del" data-del-profile="${esc(p.name)}" title="delete profile" style="margin-left:4px;opacity:.7">&times;</span>`
+        : "";
+      return `<button type="button" class="${cls}" data-profile="${esc(p.name)}" ` +
+        `title="${esc(p.description || p.label)} (${p.block_count} firewall, ${p.dns_count} DNS)" ` +
+        `style="${isAct ? "border-color:var(--accent);color:var(--accent);font-weight:600" : ""}">` +
+        `${esc(p.label)} <span class="dim">(${count})</span>${del}</button>`;
+    }).join("");
+    for (const btn of wrap.querySelectorAll("[data-profile]")) {
+      btn.addEventListener("click", async (e) => {
+        const delEl = e.target.closest("[data-del-profile]");
+        if (delEl) {
+          e.stopPropagation();
+          await postJSON("/api/profiles/delete", { name: delEl.dataset.delProfile });
+          loadProfiles();
+          return;
+        }
+        const name = btn.dataset.profile;
+        await postJSON("/api/profiles/activate", { name });
+        await Promise.all([loadProfiles(), loadBlocks(), loadDNS()]);
+      });
+    }
+  } catch { /* non-fatal */ }
+}
+
+$("profile-save-as")?.addEventListener("click", async () => {
+  const label = prompt("Save current firewall & DNS rules as profile:", "");
+  if (!label || !label.trim()) return;
+  await postJSON("/api/profiles/save", { name: label.trim(), label: label.trim() });
+  loadProfiles();
+});
+
 async function loadBlocks() {
   try {
     const d = await getJSON("/api/blocks");
@@ -3072,7 +3512,23 @@ async function loadBlocks() {
     // allow rules need the helper's allow verbs; surface the reinstall
     // button while the installed helper predates them
     $("block-helper-update").style.display = d.helper_outdated ? "" : "none";
-    const sortedRules = sortRowsBy(d.rules || [], state.sortBlocks);
+    state.blocksRules = d.rules || [];
+    renderBlocks();
+  } catch (e) { console.warn("blocks", e); }
+}
+
+/* The firewall rules table renders from the cached /api/blocks rows, so the
+   search box re-filters on every keystroke without refetching. */
+function blocksRuleMatches(r) {
+  const q = $("filter-blocks").value.trim().toLowerCase();
+  if (!q) return true;
+  return [r.value, r.type, r.action, r.status, r.status_detail, r.app_path]
+    .some((v) => String(v || "").toLowerCase().includes(q));
+}
+
+function renderBlocks() {
+  const sortedRules = sortRowsBy((state.blocksRules || []).filter(blocksRuleMatches),
+    state.sortBlocks);
     const statusBadge = (status) => {
       const cls = status === "enforced" ? "b-login"
         : status === "queued" ? "b-file"
@@ -3098,17 +3554,20 @@ async function loadBlocks() {
           r.type === "list" ? `${esc(r.value)} <span class="dim" ` +
             `title="${esc(r.app_path || "")}">${esc(r.app_path || "")}</span>` :
           esc(r.value)}</td>
+        ${expiryCellHTML(r)}
         <td>${statusBadge(r.status)}</td>
-        <td class="dim">${esc(r.status_detail || "")}</td>
+        <td class="dim">${ruleSourceBadge(r)}${esc(r.status_detail || "")}</td>
         <td><button class="mini-btn" data-unblock="${r.id}"
               title="remove this rule" aria-label="remove this rule">&#10006;</button></td>
       </tr>`).join("") ||
-      '<tr><td colspan="7" class="dim">no rules yet — use the ⛔ block buttons ' +
+      '<tr><td colspan="8" class="dim">no rules yet — use the ⛔ block buttons ' +
       'on connections or the form above (an allow rule is an exception that ' +
       'overrides broader blocks)</td></tr>';
-  } catch (e) { console.warn("blocks", e); }
 }
 
+/* Resolves true once the rule is stored (enforced or still queued). The form
+   resets its TTL choice on that, so one "1 hour" pick never silently leaks
+   into the next block added from it. */
 async function addBlock(payload) {
   try {
     const r = await fetch("/api/blocks", {
@@ -3119,13 +3578,16 @@ async function addBlock(payload) {
     if (!d.ok) {
       alert((payload.action === "allow" ? "Allow rule failed: " : "Block failed: ") +
         (d.error || d.detail || "unknown"));
-      return;
+      return false;
     }
     if (d.status !== "enforced") {
       alert(`Rule saved but not yet enforced (${d.status}).\n${d.detail || ""}`);
     }
     loadBlocks();
-  } catch (e) { alert("Block failed: " + e); }
+loadProfiles();
+loadLANDevices();
+    return true;
+  } catch (e) { alert("Block failed: " + e); return false; }
 }
 
 // Row buttons use event delegation so rerendering a live snapshot is safe.
@@ -3204,7 +3666,23 @@ $("block-type").addEventListener("change", (e) => {
   if (t === "country") refreshBlockCountryOptions();
   if (t === "provider") refreshBlockProviderOptions();
 });
-$("block-add").addEventListener("click", () => {
+$("block-form-toggle")?.addEventListener("click", () => {
+  const form = $("block-add-form");
+  if (form) form.style.display = form.style.display === "none" ? "" : "none";
+});
+$("block-form-cancel")?.addEventListener("click", () => {
+  const form = $("block-add-form");
+  if (form) form.style.display = "none";
+});
+$("dns-form-toggle")?.addEventListener("click", () => {
+  const form = $("dns-add-form");
+  if (form) form.style.display = form.style.display === "none" ? "" : "none";
+});
+$("dns-form-cancel")?.addEventListener("click", () => {
+  const form = $("dns-add-form");
+  if (form) form.style.display = "none";
+});
+$("block-add").addEventListener("click", async () => {
   const type = $("block-type").value;
   const ruleAction = $("block-action").value === "allow" ? "allow" : "block";
   const payload = { type, action: ruleAction };
@@ -3270,7 +3748,9 @@ $("block-add").addEventListener("click", () => {
     }
     payload.app = $("block-app").value.trim();
   }
-  addBlock(payload);
+  const ttl = $("block-ttl").value;
+  if (ttl) payload.ttl = ttl;
+  if (await addBlock(payload)) $("block-ttl").value = "";
 });
 
 // the installed helper predates the allow verbs: reinstall it (password
@@ -3295,6 +3775,8 @@ $("block-helper-update").addEventListener("click", async () => {
   }
   btn.disabled = false;
   loadBlocks();
+loadProfiles();
+loadLANDevices();
 });
 
 /* country dropdown for the block form: every country seen in the geo data */
@@ -3350,6 +3832,8 @@ $("block-reapply").addEventListener("click", async () => {
     body: JSON.stringify({ action: "reconcile" }),
   });
   loadBlocks();
+loadProfiles();
+loadLANDevices();
 });
 // global safety valve: one click lifts every enforced rule, one click
 // restores them (stored rules are never touched)
@@ -3376,6 +3860,8 @@ $("block-pause-btn").addEventListener("click", async () => {
   }
   btn.disabled = false;
   loadBlocks();
+loadProfiles();
+loadLANDevices();
 });
 // the lock icon is both the state display and the enforce/remove control
 $("block-lock-btn").addEventListener("click", async () => {
@@ -3405,6 +3891,8 @@ $("block-lock-btn").addEventListener("click", async () => {
         (d.reason || d.warning || "unknown"));
     }
     loadBlocks();
+loadProfiles();
+loadLANDevices();
   } catch (e) {
     alert((enforcing ? "Revoke" : "Grant") + " failed: " + e);
   }
@@ -3438,6 +3926,8 @@ loadTraffic();
 loadSummary();
 loadBattery();
 loadBlocks();
+loadProfiles();
+loadLANDevices();
 loadHistory();
 connectSSE();
 
@@ -3514,12 +4004,31 @@ async function loadDNS() {
   renderDNSLists(d.lists || []);
 }
 
+/* One search box serves both DNS tables (rules and bulk lists); rendering
+   reads the cached rows so keystrokes re-filter without refetching. */
+function dnsFilterQ() {
+  return $("filter-dns").value.trim().toLowerCase();
+}
+
+function dnsRuleMatches(r, q) {
+  return [r.value, r.type, r.action, r.status_detail, r.detail]
+    .some((v) => String(v || "").toLowerCase().includes(q));
+}
+
+function dnsListMatches(l, q) {
+  const kind = l.allow ? "allowlist" : "blocklist";
+  return [l.name, kind].some((v) =>
+    String(v || "").toLowerCase().includes(q));
+}
+
 /* DNS rules: the dns_rules rows with live load state — the firewall-rules
    analogue for the name layer. Rows carry status_detail so the existing
    sortValueOf cases cover every sortable column. */
 function renderDNSRules(rules) {
+  state.dnsRules = rules;
+  const q = dnsFilterQ();
   const tb = $("tbl-dns-rules").querySelector("tbody");
-  const sorted = sortRowsBy(rules.map((r) => ({
+  const sorted = sortRowsBy(rules.filter((r) => dnsRuleMatches(r, q)).map((r) => ({
     ...r,
     status_detail: r.error ? "⚠ " + r.error : (r.detail ?? ""),
   })), state.sortDnsRules);
@@ -3531,14 +4040,16 @@ function renderDNSRules(rules) {
         : '<span class="badge b-priv">block</span>'}</td>
       <td>${badge("file", r.type)}</td>
       <td class="mono">${esc(r.value)}</td>
+      ${expiryCellHTML(r)}
       <td>${r.domains ?? 0}</td>
-      <td class="dim">${esc(r.status_detail)}</td>
+      <td class="dim">${ruleSourceBadge(r)}${esc(r.status_detail)}</td>
       <td><button class="mini-btn" data-dnsrule="${r.id}"
             title="remove this rule" aria-label="remove this rule">&#10006;</button></td>
     </tr>`).join("") ||
-    '<tr><td colspan="7" class="dim">no DNS rules yet — add one above, or ' +
-    'paste a bulk list below (an allow rule is an exception that overrides ' +
-    'broader blocks)</td></tr>';
+    (q ? '<tr><td colspan="8" class="dim">no DNS rules match this filter</td></tr>'
+       : '<tr><td colspan="8" class="dim">no DNS rules yet — add one above, or ' +
+         'paste a bulk list below (an allow rule is an exception that overrides ' +
+         'broader blocks)</td></tr>');
 }
 
 /* WGrid provider dropdown for DNS rules: same registry as the firewall's,
@@ -3566,19 +4077,24 @@ async function refreshDnsProviderOptions() {
 }
 
 function renderDNSLists(lists) {
+  state.dnsLists = lists;
   const tbody = $("tbl-dns-lists").querySelector("tbody");
+  const q = dnsFilterQ();
+  const filtered = lists.filter((l) => dnsListMatches(l, q));
   tbody.textContent = "";
-  if (!lists.length) {
+  if (!filtered.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
     td.colSpan = 4;
     td.className = "dim";
-    td.textContent = "no domain lists yet — paste one above (the MVPS HOSTS file works as-is)";
+    td.textContent = q
+      ? "no domain lists match this filter"
+      : "no domain lists yet — paste one above (the MVPS HOSTS file works as-is)";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
   }
-  for (const l of lists) {
+  for (const l of filtered) {
     const tr = document.createElement("tr");
     const name = document.createElement("td");
     name.textContent = l.name;
@@ -3679,9 +4195,13 @@ $("dns-rule-add").addEventListener("click", () => {
       "mixed list also keeps feeding the firewall's IP rules. Manage the " +
       "list in WGrid — the shield follows it.")) return;
   }
-  dnsPost({ action: "add_rule", type: t, rule_action: action, value });
+  const payload = { action: "add_rule", type: t, rule_action: action, value };
+  const ttl = $("dns-rule-ttl").value;
+  if (ttl) payload.ttl = ttl;
+  dnsPost(payload);
   $("dns-rule-domain").value = "";
   $("dns-rule-list").value = "";
+  $("dns-rule-ttl").value = "";
 });
 $("tbl-dns-rules").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-dnsrule]");
@@ -3712,58 +4232,527 @@ $("tbl-dns-lists").addEventListener("click", (e) => {
     dnsPost({ action: "remove_list", name: btn.dataset.dnsList });
 });
 
-// ------------------------------------------------------- activity heatmap ----
+// ------------------------------------------------------- activity heatmaps ---
 
-/* "Who called home at 3am?" — external connection lifecycles per app and
-   local hour of day, from the persisted connection history. */
+/* Shared matrix heatmap renderer: rows = apps/domains, cols = hours (0..23) or
+   calendar days. Supports log1p vs linear scaling so heavy-tailed byte/energy
+   spikes do not wash out quieter apps. */
+function renderMatrixHeatmap(elId, {
+  cols, colLabel, rowsMap, totals, filterQ, limit, scale, emptyMsg,
+  formatVal, formatTotal, cellTitle, totalHeader = "Total", totalTitle = "Total",
+  colMinWidth = "20px", labelWidth = "minmax(120px, 180px)", totalWidth = "4.8em",
+}) {
+  const el = $(elId);
+  if (!el) return;
+  const q = (filterQ || "").trim().toLowerCase();
+  let keys = [...totals.entries()]
+    .filter(([k, v]) => v > 0 && (!q || k.toLowerCase().includes(q)))
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k);
+  if (limit > 0) keys = keys.slice(0, limit);
+  if (!keys.length) {
+    el.style.gridTemplateColumns = "";
+    el.innerHTML = `<div class="empty">${q ? "no matching entries in this window" : esc(emptyMsg)}</div>`;
+    return;
+  }
+  let max = 0;
+  for (const k of keys) {
+    const arr = rowsMap.get(k);
+    for (let i = 0; i < cols.length; i++) {
+      if (arr[i] > max) max = arr[i];
+    }
+  }
+  const useLog = scale !== "linear";
+  const denom = useLog ? Math.log1p(max) : max;
+  const head = `<span></span>` +
+    cols.map((c, i) => `<span class="hm-hour" title="${esc(colLabel(c, i))}">${esc(String(c))}</span>`).join("") +
+    `<span class="hm-hour" style="text-align:right" title="${esc(totalTitle)}">${esc(totalHeader)}</span>`;
+  const rowsHtml = keys.map((k) => {
+    const arr = rowsMap.get(k);
+    const cells = cols.map((c, i) => {
+      const v = arr[i] || 0;
+      const ratio = v > 0 && denom > 0 ? (useLog ? Math.log1p(v) / denom : v / denom) : 0;
+      const pct = v > 0 ? Math.max(12, Math.round(ratio * 100)) : 0;
+      const bg = v > 0 ? `background:color-mix(in srgb, var(--accent) ${pct}%, var(--inset))` : "";
+      const tip = cellTitle ? cellTitle(k, c, i, v) : `${k} · ${colLabel(c, i)} · ${formatVal(v)}`;
+      return `<span class="hm-cell" style="${bg}" title="${esc(tip)}"></span>`;
+    }).join("");
+    const tot = totals.get(k) || 0;
+    const totStr = formatTotal ? formatTotal(tot) : formatVal(tot);
+    return `<span class="hm-app" title="${esc(k)}">${esc(k)}</span>${cells}` +
+      `<span class="hm-total" title="${esc(k + ": " + totStr)}">${esc(totStr)}</span>`;
+  });
+  el.style.gridTemplateColumns = `${labelWidth} repeat(${cols.length}, minmax(${colMinWidth}, 1fr)) ${totalWidth}`;
+  el.innerHTML = head + rowsHtml.join("");
+}
+
+const HOURS_24 = [...Array(24).keys()];
+const hourRangeLabel = (h) => `${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00`;
+
+function buildAppHourMatrix(buckets, valFn) {
+  const rowsMap = new Map();
+  const totals = new Map();
+  for (const b of buckets || []) {
+    const app = b.app || "Unknown";
+    const h = b.hour;
+    if (h < 0 || h > 23) continue;
+    const v = valFn(b);
+    if (!(v > 0)) continue;
+    if (!rowsMap.has(app)) rowsMap.set(app, new Array(24).fill(0));
+    rowsMap.get(app)[h] += v;
+    totals.set(app, (totals.get(app) || 0) + v);
+  }
+  return { rowsMap, totals };
+}
+
 async function loadHeatmap() {
   const hours = parseInt($("heatmap-range").value, 10) || 24;
-  let d;
+  const scope = $("heatmap-scope")?.value || "external";
   try {
-    d = await getJSON(`/api/heatmap?hours=${hours}`);
+    state.heatmapData = await getJSON(`/api/heatmap?metric=connections&hours=${hours}&scope=${encodeURIComponent(scope)}`);
   } catch (e) {
     $("heatmap").innerHTML = `<div class="empty">heatmap unavailable: ${esc(e.message)}</div>`;
     return;
   }
-  const perAppHour = new Map();
-  const totals = new Map();
-  let max = 0;
-  for (const b of d.buckets || []) {
-    if (!perAppHour.has(b.app)) perAppHour.set(b.app, new Array(24).fill(0));
-    const row = perAppHour.get(b.app);
-    row[b.hour] += b.count;
-    totals.set(b.app, (totals.get(b.app) || 0) + b.count);
-    if (row[b.hour] > max) max = row[b.hour];
-  }
-  const apps = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12)
-    .map(([app]) => app);
-  const el = $("heatmap");
-  if (!apps.length) {
-    el.innerHTML = '<div class="empty">no external connections recorded in ' +
-      'this window yet (the history keeps what the retention window holds)</div>';
+  renderHeatmap();
+}
+
+function renderHeatmap() {
+  const d = state.heatmapData;
+  if (!d) return;
+  const { rowsMap, totals } = buildAppHourMatrix(d.buckets, (b) => b.count || 0);
+  renderMatrixHeatmap("heatmap", {
+    cols: HOURS_24,
+    colLabel: hourRangeLabel,
+    rowsMap,
+    totals,
+    filterQ: $("filter-heatmap")?.value,
+    limit: parseInt($("heatmap-limit")?.value ?? "12", 10),
+    scale: $("heatmap-scale")?.value || "log",
+    emptyMsg: "no connections recorded in this window and scope yet",
+    formatVal: (n) => `${n} connection${n === 1 ? "" : "s"}`,
+    formatTotal: (n) => `${n} conn${n === 1 ? "" : "s"}`,
+    totalHeader: "Conns",
+    totalTitle: "Total connections in window",
+    totalWidth: "5.4em",
+  });
+}
+
+async function loadDataHeatmap() {
+  const hours = parseInt($("data-heatmap-range")?.value, 10) || 24;
+  const scope = $("data-heatmap-scope")?.value || "external";
+  try {
+    state.dataHeatmapData = await getJSON(`/api/heatmap?metric=bytes&hours=${hours}&scope=${encodeURIComponent(scope)}`);
+  } catch (e) {
+    if ($("data-heatmap")) $("data-heatmap").innerHTML = `<div class="empty">data heatmap unavailable: ${esc(e.message)}</div>`;
     return;
   }
-  const head = `<span></span>` +
-    [...Array(24).keys()].map((h) =>
-      `<span class="hm-hour" title="${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00">${h}</span>`).join("") +
-    `<span class="hm-hour">Σ</span>`;
-  const rows = apps.map((app) => {
-    const cells = perAppHour.get(app).map((n, h) => {
-      const pct = n ? Math.max(12, Math.round((n / max) * 100)) : 0;
-      const bg = n
-        ? `background:color-mix(in srgb, var(--accent) ${pct}%, var(--inset))`
-        : "";
-      return `<span class="hm-cell" style="${bg}" ` +
-        `title="${esc(app)} · ${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00 · ${n} connection${n === 1 ? "" : "s"}"></span>`;
-    }).join("");
-    return `<span class="hm-app" title="${esc(app)}">${esc(app)}</span>${cells}` +
-      `<span class="hm-total">${totals.get(app)}</span>`;
+  renderDataHeatmap();
+}
+
+function renderDataHeatmap() {
+  const d = state.dataHeatmapData;
+  if (!d) return;
+  const dir = $("data-heatmap-dir")?.value || "total";
+  const pick = (b) => dir === "in" ? (b.bytes_in || 0) : dir === "out" ? (b.bytes_out || 0) : ((b.bytes_in || 0) + (b.bytes_out || 0));
+  const detailMap = new Map();
+  for (const b of d.buckets || []) {
+    const app = b.app || "Unknown";
+    if (!detailMap.has(app)) detailMap.set(app, Array.from({ length: 24 }, () => ({ in: 0, out: 0 })));
+    const slot = detailMap.get(app)[b.hour];
+    if (slot) { slot.in += b.bytes_in || 0; slot.out += b.bytes_out || 0; }
+  }
+  const { rowsMap, totals } = buildAppHourMatrix(d.buckets, pick);
+  renderMatrixHeatmap("data-heatmap", {
+    cols: HOURS_24,
+    colLabel: hourRangeLabel,
+    rowsMap,
+    totals,
+    filterQ: $("filter-data-heatmap")?.value,
+    limit: parseInt($("data-heatmap-limit")?.value ?? "12", 10),
+    scale: $("data-heatmap-scale")?.value || "log",
+    emptyMsg: "no per-app byte buckets recorded in this window yet (fills every 30s)",
+    formatVal: (n) => fmtBytes(n),
+    cellTitle: (app, h, i, v) => {
+      const s = detailMap.get(app)?.[i] || { in: 0, out: 0 };
+      return `${app} · ${hourRangeLabel(h)} · ${fmtBytes(v)} (↓ ${fmtBytes(s.in)} / ↑ ${fmtBytes(s.out)})`;
+    },
+    totalHeader: "Data",
+    totalTitle: "Total bytes transferred in window",
+    totalWidth: "5.2em",
   });
-  el.style.gridTemplateColumns = `minmax(120px, 180px) repeat(24, minmax(20px, 1fr)) 2.4em`;
-  el.innerHTML = head + rows.join("");
+}
+
+async function loadEnergyAppsHeatmap() {
+  const hours = parseInt($("energy-apps-heatmap-range")?.value, 10) || 24;
+  try {
+    state.energyAppsHeatmapData = await getJSON(`/api/heatmap?metric=energy&hours=${hours}`);
+  } catch (e) {
+    if ($("energy-apps-heatmap")) $("energy-apps-heatmap").innerHTML = `<div class="empty">app energy heatmap unavailable: ${esc(e.message)}</div>`;
+    return;
+  }
+  renderEnergyAppsHeatmap();
+}
+
+function renderEnergyAppsHeatmap() {
+  const d = state.energyAppsHeatmapData;
+  if (!d) return;
+  const hasPower = (d.buckets || []).some((b) => (b.power || 0) > 0);
+  const valFn = (b) => hasPower ? (b.power || 0) : (b.cpu || 0);
+  const measured = state.energyData?.method === "powermetrics" || state.energyData?.method === "rapl";
+  const unit = hasPower ? (measured ? "pwr·s" : "impact") : "CPU·s";
+  const shortUnit = hasPower ? (measured ? "pwr·s" : "imp") : "CPU·s";
+  const fmtE = (v) => v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+  const { rowsMap, totals } = buildAppHourMatrix(d.buckets, valFn);
+  renderMatrixHeatmap("energy-apps-heatmap", {
+    cols: HOURS_24,
+    colLabel: hourRangeLabel,
+    rowsMap,
+    totals,
+    filterQ: $("filter-energy-apps-heatmap")?.value,
+    limit: parseInt($("energy-apps-heatmap-limit")?.value ?? "12", 10),
+    scale: $("energy-apps-heatmap-scale")?.value || "log",
+    emptyMsg: "no per-app energy samples in this window yet",
+    formatVal: (v) => `${fmtE(v)} ${unit}`,
+    formatTotal: (v) => `${fmtE(v)} ${shortUnit}`,
+    totalHeader: hasPower ? "Energy" : "CPU",
+    totalTitle: hasPower ? `Total energy (${unit})` : "Total CPU seconds",
+    totalWidth: "6em",
+  });
+}
+
+async function loadEventsHeatmap() {
+  const hours = parseInt($("events-heatmap-range")?.value, 10) || 24;
+  const cat = $("events-heatmap-category")?.value || "privacy";
+  try {
+    state.eventsHeatmapData = await getJSON(`/api/heatmap?metric=events&hours=${hours}&category=${encodeURIComponent(cat)}`);
+  } catch (e) {
+    if ($("events-heatmap")) $("events-heatmap").innerHTML = `<div class="empty">event heatmap unavailable: ${esc(e.message)}</div>`;
+    return;
+  }
+  renderEventsHeatmap();
+}
+
+function renderEventsHeatmap() {
+  const d = state.eventsHeatmapData;
+  if (!d) return;
+  const { rowsMap, totals } = buildAppHourMatrix(d.buckets, (b) => b.count || 0);
+  renderMatrixHeatmap("events-heatmap", {
+    cols: HOURS_24,
+    colLabel: hourRangeLabel,
+    rowsMap,
+    totals,
+    filterQ: $("filter-events-heatmap")?.value,
+    limit: parseInt($("events-heatmap-limit")?.value ?? "12", 10),
+    scale: $("events-heatmap-scale")?.value || "log",
+    emptyMsg: "no matching events recorded in this window yet",
+    formatVal: (n) => `${n} event${n === 1 ? "" : "s"}`,
+    formatTotal: (n) => `${n} ev`,
+    totalHeader: "Events",
+    totalTitle: "Total events in window",
+    totalWidth: "4.6em",
+  });
+}
+
+async function loadDomainsHeatmap() {
+  const days = parseInt($("domains-heatmap-days")?.value, 10) || 14;
+  try {
+    state.domainsHeatmapData = await getJSON(`/api/heatmap?metric=domains&days=${days}`);
+  } catch (e) {
+    if ($("domains-heatmap")) $("domains-heatmap").innerHTML = `<div class="empty">domain heatmap unavailable: ${esc(e.message)}</div>`;
+    return;
+  }
+  renderDomainsHeatmap();
+}
+
+function renderDomainsHeatmap() {
+  const d = state.domainsHeatmapData;
+  if (!d) return;
+  const days = d.columns || [];
+  if (!days.length) return;
+  const dayIdx = new Map(days.map((day, i) => [day, i]));
+  const shortCols = days.map((day) => day.slice(5)); // MM-DD
+  const dir = $("domains-heatmap-dir")?.value || "total";
+  const pick = (b) => dir === "in" ? (b.bytes_in || 0) : dir === "out" ? (b.bytes_out || 0) : ((b.bytes_in || 0) + (b.bytes_out || 0));
+  const rowsMap = new Map();
+  const detailMap = new Map();
+  const totals = new Map();
+  for (const b of d.buckets || []) {
+    const dom = b.domain || "Unknown";
+    const idx = dayIdx.get(b.day);
+    if (idx === undefined) continue;
+    const v = pick(b);
+    if (!(v > 0)) continue;
+    if (!rowsMap.has(dom)) {
+      rowsMap.set(dom, new Array(days.length).fill(0));
+      detailMap.set(dom, Array.from({ length: days.length }, () => ({ in: 0, out: 0 })));
+    }
+    rowsMap.get(dom)[idx] += v;
+    detailMap.get(dom)[idx].in += b.bytes_in || 0;
+    detailMap.get(dom)[idx].out += b.bytes_out || 0;
+    totals.set(dom, (totals.get(dom) || 0) + v);
+  }
+  renderMatrixHeatmap("domains-heatmap", {
+    cols: shortCols,
+    colLabel: (_, i) => days[i],
+    rowsMap,
+    totals,
+    filterQ: $("filter-domains-heatmap")?.value,
+    limit: parseInt($("domains-heatmap-limit")?.value ?? "12", 10),
+    scale: $("domains-heatmap-scale")?.value || "log",
+    emptyMsg: "no domain traffic recorded in this window yet",
+    formatVal: (n) => fmtBytes(n),
+    cellTitle: (dom, _, i, v) => {
+      const s = detailMap.get(dom)?.[i] || { in: 0, out: 0 };
+      return `${dom} · ${days[i]} · ${fmtBytes(v)} (↓ ${fmtBytes(s.in)} / ↑ ${fmtBytes(s.out)})`;
+    },
+    totalHeader: "Data",
+    totalTitle: "Total bytes transferred in window",
+    colMinWidth: days.length > 14 ? "26px" : "34px",
+    labelWidth: "minmax(140px, 220px)",
+    totalWidth: "5.2em",
+  });
+}
+
+function loadAllHeatmaps() {
+  loadHeatmap();
+  loadDataHeatmap();
+  loadEnergyAppsHeatmap();
+  loadEventsHeatmap();
+  loadDomainsHeatmap();
 }
 
 $("heatmap-range").addEventListener("change", loadHeatmap);
+$("heatmap-scope")?.addEventListener("change", loadHeatmap);
+$("heatmap-limit")?.addEventListener("change", renderHeatmap);
+$("heatmap-scale")?.addEventListener("change", renderHeatmap);
+$("filter-heatmap")?.addEventListener("input", renderHeatmap);
+
+$("data-heatmap-range")?.addEventListener("change", loadDataHeatmap);
+$("data-heatmap-scope")?.addEventListener("change", loadDataHeatmap);
+$("data-heatmap-dir")?.addEventListener("change", renderDataHeatmap);
+$("data-heatmap-limit")?.addEventListener("change", renderDataHeatmap);
+$("data-heatmap-scale")?.addEventListener("change", renderDataHeatmap);
+$("filter-data-heatmap")?.addEventListener("input", renderDataHeatmap);
+
+$("energy-apps-heatmap-range")?.addEventListener("change", loadEnergyAppsHeatmap);
+$("energy-apps-heatmap-limit")?.addEventListener("change", renderEnergyAppsHeatmap);
+$("energy-apps-heatmap-scale")?.addEventListener("change", renderEnergyAppsHeatmap);
+$("filter-energy-apps-heatmap")?.addEventListener("input", renderEnergyAppsHeatmap);
+
+$("events-heatmap-range")?.addEventListener("change", loadEventsHeatmap);
+$("events-heatmap-category")?.addEventListener("change", loadEventsHeatmap);
+$("events-heatmap-limit")?.addEventListener("change", renderEventsHeatmap);
+$("events-heatmap-scale")?.addEventListener("change", renderEventsHeatmap);
+$("filter-events-heatmap")?.addEventListener("input", renderEventsHeatmap);
+
+$("domains-heatmap-days")?.addEventListener("change", loadDomainsHeatmap);
+$("domains-heatmap-dir")?.addEventListener("change", renderDomainsHeatmap);
+$("domains-heatmap-limit")?.addEventListener("change", renderDomainsHeatmap);
+$("domains-heatmap-scale")?.addEventListener("change", renderDomainsHeatmap);
+$("filter-domains-heatmap")?.addEventListener("input", renderDomainsHeatmap);
+
+// ------------------------------------------------------ energy usage ----
+
+/* Which apps drain the battery, and when: persisted per-minute energy
+   samples (energy_samples + hour buckets) rendered as a battery drain
+   chart, a ranked app table, and a weekday×hour heatmap. The measurement
+   method badge says where the numbers come from -- the OS's per-process
+   energy impact (no elevation) or its own accounting (powermetrics/RAPL,
+   elevated) -- and never pretends an estimate is a measurement. */
+const ENERGY_METHOD_LABELS = {
+  "powermetrics": ["measured · powermetrics", "per-process energy from the OS's own accounting (elevated)"],
+  "rapl": ["measured · RAPL", "package energy counter deltas × CPU share (elevated)"],
+  "energy-impact": ["energy impact", "the OS's relative per-process energy score, like Activity Monitor's Energy tab"],
+  "cpu-share": ["estimate · CPU share", "no per-process energy metric here: battery use is split by CPU share"],
+};
+
+function energyMethodBadge(d) {
+  const [label, title] = ENERGY_METHOD_LABELS[d.method] || ["waiting…", ""];
+  const measured = d.method === "powermetrics" || d.method === "rapl";
+  $("energy-method").textContent = label;
+  $("energy-method").title = title;
+  $("energy-method").className = "tag" + (measured ? " tag-ok" : d.method ? " tag-est" : "");
+}
+
+/* SVG drain chart: battery % across the window as a line, with the spans
+   that drained ≥10%/h highlighted and labelled with their rate. Hand-rolled
+   like drawChart (no chart library). */
+function drawEnergyChart(d) {
+  const el = $("energy-chart");
+  const pts = (d.timeline || []).filter((p) => p.percent != null);
+  const W = Math.max(480, Math.floor(el.clientWidth ? el.clientWidth - 28 : 1100));
+  const H = 130, padL = 32, padR = 10, padT = 14, padB = 18;
+  if (pts.length < 2) {
+    el.innerHTML = '<div class="empty">no battery readings in this window yet ' +
+      '(samples arrive every minute)</div>';
+    return;
+  }
+  const since = Date.now() / 1000 - d.hours * 3600;
+  const x = (ts) => padL + (Math.max(ts, since) - since) / (d.hours * 3600) * (W - padL - padR);
+  const y = (p) => padT + (100 - p) / 100 * (H - padT - padB);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)},${y(p.percent).toFixed(1)}`).join("");
+  // steep-drain spans: a shaded band under the segment plus its rate label
+  const spans = (d.steep_spans || []).map((s) => {
+    const x1 = Math.max(x(s.ts), padL), x2 = Math.min(x(s.end), W - padR);
+    if (x2 - x1 < 1) return "";
+    const label = `${s.rate}%/h`;
+    return `<rect class="steep" x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" ` +
+      `height="${H - padT - padB}"></rect>` +
+      `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${padT - 3}" text-anchor="middle">${label}</text>`;
+  }).join("");
+  const grid = [0, 25, 50, 75, 100].map((p) =>
+    `<line class="axis" x1="${padL}" x2="${W - padR}" y1="${y(p).toFixed(1)}" y2="${y(p).toFixed(1)}"></line>` +
+    `<text x="${padL - 4}" y="${(y(p) + 3).toFixed(1)}" text-anchor="end">${p}%</text>`).join("");
+  // time labels every quarter of the window
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const t = new Date((since + f * d.hours * 3600) * 1000);
+    const label = d.hours > 24
+      ? t.toLocaleDateString(undefined, { weekday: "short" }) + " " + t.toLocaleTimeString(undefined, { hour: "2-digit" })
+      : t.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return `<text x="${(padL + f * (W - padL - padR)).toFixed(1)}" y="${H - 4}" ` +
+      `text-anchor="${f === 0 ? "start" : f === 1 ? "end" : "middle"}">${label}</text>`;
+  }).join("");
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="battery charge over the last ${d.hours} hours">` +
+    grid + spans + `<path class="drain-line" d="${line}"></path>` + ticks + `</svg>`;
+}
+
+const DOW_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/* Weekday×hour heatmap: rows = days, columns = local hours; each cell is
+   the total per-app energy of that hour, tooltip names the top app. */
+function drawEnergyHeatmap(d) {
+  const el = $("energy-heatmap");
+  const dayFilter = $("energy-heat-days")?.value || "all";
+  const q = ($("filter-energy-heat")?.value || "").trim().toLowerCase();
+  const dows = dayFilter === "weekdays" ? [1, 2, 3, 4, 5]
+    : dayFilter === "weekends" ? [6, 0]
+    : [1, 2, 3, 4, 5, 6, 0];
+  const cells = ((d && d.heatmap) || []).filter((c) => dows.includes(c.dow));
+  if (!cells.length) {
+    el.style.gridTemplateColumns = "";
+    el.innerHTML = '<div class="empty">' + (q ? 'no matching hours for that app in this window'
+      : 'no energy samples in this window yet (the history fills in as wTower runs)') + '</div>';
+    return;
+  }
+  const byCell = new Map(cells.map((c) => [c.dow * 24 + c.hour, c]));
+  let max = 0;
+  for (const c of cells) if (c.power > max) max = c.power;
+  const head = `<span></span>` +
+    [...Array(24).keys()].map((h) => `<span class="hm-hour">${h}</span>`).join("");
+  const rows = dows.map((dow) => {
+    const cellsHtml = [...Array(24).keys()].map((h) => {
+      const c = byCell.get(dow * 24 + h);
+      if (!c) return '<span class="hm-cell"></span>';
+      const pct = Math.max(12, Math.round((c.power / max) * 100));
+      const bg = `background:color-mix(in srgb, var(--accent) ${pct}%, var(--inset))`;
+      const hour = String(h).padStart(2, "0");
+      const title = `${DOW_NAMES[dow]} ${hour}:00–${String((h + 1) % 24).padStart(2, "0")}:00 · ` +
+        `top app: ${c.top_app || "—"}`;
+      return `<span class="hm-cell" style="${bg}" title="${esc(title)}"></span>`;
+    }).join("");
+    return `<span class="hm-app" title="${DOW_NAMES[dow]}">${DOW_NAMES[dow]}</span>${cellsHtml}`;
+  }).join("");
+  el.style.gridTemplateColumns = `minmax(34px, 44px) repeat(24, minmax(14px, 1fr))`;
+  el.innerHTML = head + rows;
+}
+
+function renderEnergyTable() {
+  const d = state.energyData;
+  const tb = $("tbl-energy").tBodies[0];
+  if (!d) return;
+  const q = ($("filter-energy")?.value || "").trim().toLowerCase();
+  const hasBattery = d.has_battery;
+  const { col, dir } = state.sortEnergy;
+  const apps = (d.apps || []).filter((a) => !q || (a.app || "").toLowerCase().includes(q));
+  apps.sort((a, b) => {
+    if (col === "app") return dir * String(a.app || "").localeCompare(String(b.app || ""));
+    const av = a[col] ?? -1;
+    const bv = b[col] ?? -1;
+    return av === bv ? String(a.app || "").localeCompare(String(b.app || "")) : dir * (av - bv);
+  });
+  tb.innerHTML = apps.map((a) => {
+    const pct = Math.min(100, Math.max(0, a.share || 0));
+    const shareCell = `<span class="energy-share-cell">` +
+      `<span class="energy-share-track"><span class="energy-share-bar" style="width:${pct.toFixed(1)}%"></span></span>` +
+      `<span class="energy-share-val">${a.share}%</span></span>`;
+    const drain = hasBattery
+      ? (a.drain_pct != null ? `${a.drain_pct}%` : "—") : "n/a";
+    return `<tr><td title="${esc(a.app)}">${esc(a.app)}</td>` +
+      `<td class="num">${shareCell}</td>` +
+      `<td class="num">${drain}</td>` +
+      `<td class="num dim">${fmtDuration(a.cpu || 0)}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="dim">${q ? "no matching apps" : "no energy samples in this window yet"}</td></tr>`;
+}
+
+async function loadEnergy() {
+  const panels = [$("energy-panel"), $("energy-apps-panel"), $("energy-heatmap-panel")];
+  const hours = parseInt($("energy-range").value, 10) || 24;
+  const heatApp = ($("filter-energy-heat")?.value || "").trim();
+  const qs = `hours=${hours}` + (heatApp ? `&heat_app=${encodeURIComponent(heatApp)}` : "");
+  let d;
+  try {
+    d = await getJSON(`/api/energy?${qs}`);
+  } catch (e) {
+    panels.forEach((p) => { if (p) p.style.display = ""; });
+    $("energy-chart").innerHTML = `<div class="empty">energy history unavailable: ${esc(e.message)}</div>`;
+    return;
+  }
+  // the panels earn their place once the collector has a sample; they stay
+  // hidden on machines where it never produces one (unless already shown
+  // for a wider window, so switching to 1h/3h/6h doesn't hide the controls)
+  const lead = panels[0];
+  if (d.available) lead.dataset.seen = "1";
+  if (!d.available && !lead.dataset.seen) {
+    panels.forEach((p) => { if (p) p.style.display = "none"; });
+    return;
+  }
+  panels.forEach((p) => { if (p) p.style.display = ""; });
+  energyMethodBadge(d);
+
+  const now = d.battery_now || {};
+  $("energy-now").textContent = d.has_battery
+    ? `battery ${now.percent ?? "?"}% ${now.state || ""}`
+    : "no battery on this machine";
+  $("energy-drain").textContent = d.drain_rate > 0
+    ? `draining ${d.drain_rate}%/h while on battery`
+    : "no battery drain recorded in this window";
+
+  drawEnergyChart(d);
+  drawEnergyHeatmap(d);
+
+  state.energyData = d;
+  applySortIndicators("tbl-energy", state.sortEnergy);
+  renderEnergyTable();
+
+  // the footnote states the method the numbers actually came from, and
+  // says what the elevated leg would add when this run is not on it
+  const title = (ENERGY_METHOD_LABELS[d.method] || [])[1] || "";
+  $("energy-foot").textContent = (title ? `${title}. ` : "") +
+    "Battery share splits the measured drain by each app's share of that energy; " +
+    "samples every minute, kept for the retention window." +
+    (!d.elevated ? " Measured per-process power needs the elevated leg " +
+      "(AppDeck 🔓 Elevated on Linux, sudo on macOS)." : "");
+}
+
+function syncEnergyRange(src) {
+  for (const id of ["energy-range", "energy-apps-range", "energy-heat-range"]) {
+    const el = $(id);
+    if (el && el !== src) el.value = src.value;
+  }
+  loadEnergy();
+}
+$("energy-range").addEventListener("change", () => syncEnergyRange($("energy-range")));
+$("energy-apps-range").addEventListener("change", () => syncEnergyRange($("energy-apps-range")));
+$("energy-heat-range")?.addEventListener("change", () => syncEnergyRange($("energy-heat-range")));
+$("energy-heat-days")?.addEventListener("change", () => drawEnergyHeatmap(state.energyData));
+let energyHeatTimer = null;
+$("filter-energy-heat")?.addEventListener("input", () => {
+  clearTimeout(energyHeatTimer);
+  energyHeatTimer = setTimeout(loadEnergy, 200);
+});
+$("filter-energy").addEventListener("input", renderEnergyTable);
+clickSort("tbl-energy", state.sortEnergy, renderEnergyTable, ["app", "share", "drain_pct", "cpu"]);
 
 // ---------------------------------------------------------- site visits ----
 
@@ -3929,12 +4918,16 @@ function setView(view, persist = true) {
   // no sense over the report page
   document.querySelector(".toolbar").style.display = report ? "none" : "";
   document.querySelector(".cards").style.display = report ? "none" : "";
+  const hideHist = view === "system" || view === "heatmaps";
+  if ($("hist-range-wrap")) $("hist-range-wrap").style.display = hideHist ? "none" : "";
+  if ($("hist-range-sep")) $("hist-range-sep").style.display = hideHist ? "none" : "";
   for (const button of document.querySelectorAll("#view-switch .view-btn")) {
     const active = button.id === `view-${view}`;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   }
   applyPanelDisplay();
+  if (view === "system" && state.energyData) drawEnergyChart(state.energyData);
   if (persist) {
     try { localStorage.setItem("wtower.view", view); } catch { /* private mode */ }
     fetch("/api/view", {
@@ -4915,6 +5908,7 @@ window.addEventListener("resize", () => {
 const poll = (fn) => () => { if (!state.paused && !document.hidden) fn(); };
 setInterval(poll(updatePrivacyCard), 1000);   // keep "Xs ago" ticking between events
 setInterval(tickConnectionDurations, 1000);   // live connection durations tick from the DOM
+setInterval(tickExpiryCells, 1000);           // temporary-rule TTL countdowns tick from the DOM
 setInterval(poll(loadLiveConnections), 3000);
 setInterval(poll(loadTraffic), 3000);
 setInterval(poll(loadDestinations), 10000);
@@ -4924,11 +5918,13 @@ setInterval(poll(refreshFilterOptions), 30000);
 setInterval(poll(loadSummary), 10000);
 setInterval(poll(loadStatus), 15000);
 setInterval(poll(loadDNS), 5000);   // DNS shield stats + list state
-setInterval(poll(loadHeatmap), 60000);   // slow-moving hour buckets
+setInterval(poll(loadAllHeatmaps), 60000);   // slow-moving hour buckets
+setInterval(poll(loadEnergy), 60000);    // per-minute energy samples
 setInterval(poll(loadVisits), 45000);    // reconstructed site visits
 setInterval(poll(loadReport), 60000);    // report view refresh (no-op off-view)
 loadDNS();
-loadHeatmap();
+loadAllHeatmaps();
+loadEnergy();
 loadVisits();
 loadRetention();
 loadViewPref();
@@ -4939,7 +5935,10 @@ function refreshLiveViews() {
   loadTraffic();
   loadDestinations();
   loadBattery();
+  loadEnergy();
   loadBlocks();
+loadProfiles();
+loadLANDevices();
   loadSummary();
   loadStatus();
 }

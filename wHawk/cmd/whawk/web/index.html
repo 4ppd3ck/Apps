@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wHawk · AppDeck</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🚨</text></svg>">
-<link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="web/style.css">
 </head>
 <body>
 <header class="top">
@@ -17,27 +17,44 @@
     </div>
   </div>
   <div class="topstate">
-    <span id="wtowerState" class="pill">monitor: …</span>
-    <span id="wgridState" class="pill" hidden>wGrid: …</span>
-    <span id="scanState" class="pill">…</span>
+    <span id="wtowerState" class="pill">wTower …</span>
+    <span id="wgridState" class="pill" hidden>wGrid …</span>
+    <select id="scanInterval" class="pill pill-select" aria-label="Scan interval" title="Change scan interval">
+      <option value="15">Scan 15s</option>
+      <option value="30">Scan 30s</option>
+      <option value="60">Scan 60s</option>
+      <option value="120">Scan 2m</option>
+      <option value="300">Scan 5m</option>
+    </select>
   </div>
   <div class="tabsrow">
     <nav class="tabs" aria-label="Dashboard views">
-      <button id="dashboardTab" class="btn tab selected" aria-selected="true">Watchdog</button>
-      <button id="sensitiveTab" class="btn tab" aria-selected="false">Live Access</button>
-      <button id="portsTab" class="btn tab" aria-selected="false">Ports</button>
-      <button id="permissionsTab" class="btn tab" aria-selected="false">App Access</button>
-      <button id="firewallTab" class="btn tab" aria-selected="false">Firewall Rules</button>
-    <button id="exclusionsTab" class="btn tab" aria-selected="false">Exclusions</button>
+      <button id="dashboardTab" class="btn tab selected" aria-selected="true">Overview</button>
+      <button id="resourcesTab" class="btn tab" aria-selected="false">Resources</button>
+      <button id="activityTab" class="btn tab" aria-selected="false">Activity &amp; Exposure</button>
+      <button id="rulesTab" class="btn tab" aria-selected="false">Rules &amp; Policy</button>
+      <button id="settingsTab" class="btn tab" aria-selected="false">Settings</button>
     </nav>
     <div class="actions">
-      <button id="exportBtn" class="btn ghost">⇩ Export</button>
       <button id="themeBtn" class="btn ghost" title="Toggle theme">🌙</button>
     </div>
   </div>
 </header>
 
 <main>
+  <div id="setupHealth" class="setup-health" hidden></div>
+
+  <div id="activitySubNav" class="subnav" hidden>
+    <button id="sensitiveTab" class="btn tab" aria-selected="false">Live Access</button>
+    <button id="portsTab" class="btn tab" aria-selected="false">Ports</button>
+    <button id="permissionsTab" class="btn tab" aria-selected="false">App Access</button>
+  </div>
+
+  <div id="rulesSubNav" class="subnav" hidden>
+    <button id="postureTab" class="btn tab" aria-selected="false">Security Posture</button>
+    <button id="firewallTab" class="btn tab" aria-selected="false">Firewall Rules</button>
+    <button id="exclusionsTab" class="btn tab" aria-selected="false">Exclusions</button>
+  </div>
   <div id="dashboardView">
     <section class="tiles" id="tiles"></section>
 
@@ -65,11 +82,25 @@
               <option value="autoack">auto-ack on</option>
               <option value="excluded">notifications off</option>
             </select>
+            <select id="alertTime" aria-label="Filter by alert time window">
+              <option value="">all time</option>
+              <option value="900">15 min</option>
+              <option value="3600">1 hour</option>
+              <option value="86400">24 hours</option>
+              <option value="604800">7 days</option>
+            </select>
+            <select id="alertSort" aria-label="Sort alerts">
+              <option value="new">newest</option>
+              <option value="old">oldest</option>
+              <option value="sev">severity ↓</option>
+              <option value="sev_asc">severity ↑</option>
+              <option value="hits">most repeats</option>
+            </select>
             <label class="chk"><input type="checkbox" id="hideAcked" checked> hide acked</label>
-          </div>
-          <div class="btnrow">
-            <button id="ackAll" class="btn ghost small">Ack all</button>
-            <button id="delAcked" class="btn ghost small">🗑 Delete acked</button>
+            <span class="btnrow">
+              <button id="ackAll" class="btn ghost small">Ack all</button>
+              <button id="delAcked" class="btn ghost small">🗑 Delete acked</button>
+            </span>
           </div>
         </div>
         <div id="alertList" class="alert-list"><p class="muted">loading…</p></div>
@@ -79,16 +110,6 @@
         <section class="panel">
           <h2>Checks</h2>
           <div id="checkList" class="check-list"><p class="muted">loading…</p></div>
-        </section>
-
-        <section class="panel">
-          <h2>Current findings</h2>
-          <div id="findingList" class="finding-list"><p class="muted">loading…</p></div>
-        </section>
-
-        <section class="panel">
-          <h2>wTower</h2>
-          <div id="monitorPanel" class="monitor"><p class="muted">loading…</p></div>
         </section>
 
         <section class="panel">
@@ -102,6 +123,142 @@
       </section>
     </div>
   </div>
+
+  <section id="postureView" class="panel permission-view" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Security Posture</h2>
+        <p class="muted small">Choose a preset instead of editing raw JSON rules. Auto-blocking uses temporary TTL rules in wTower with one-click rollback on alerts.</p>
+      </div>
+      <span id="postureTag" class="pill">monitor</span>
+    </div>
+    <div class="posture-grid">
+      <button type="button" class="posture-card" data-posture="monitor">
+        <strong>Monitor Only</strong>
+        <span class="muted">Detect &amp; alert only (dry-run). Never auto-blocks IPs or domains in wTower.</span>
+      </button>
+      <button type="button" class="posture-card" data-posture="balanced">
+        <strong>Balanced</strong>
+        <span class="muted">Auto-blocks Critical alerts in wTower for 1 hour (protecting quiet apps &amp; wGrid providers).</span>
+      </button>
+      <button type="button" class="posture-card" data-posture="strict">
+        <strong>Strict Auto-Block</strong>
+        <span class="muted">Auto-blocks Critical &amp; High alerts for 24 hours and notifies on Low+ severity.</span>
+      </button>
+    </div>
+    <div class="btnrow" style="margin-top:8px">
+      <button id="postureResetBase" class="btn ghost small" type="button">Reset baseline (re-learn)</button>
+      <button id="postureEditRaw" class="btn ghost small" type="button">Advanced: edit rules.user.json</button>
+    </div>
+  </section>
+
+  <section id="settingsView" class="panel permission-view" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Settings</h2>
+        <p class="muted small">Your alert record, the wTower connection and the paths you want watched. The scan interval sits in the header; alert policy is under Rules &amp; Policy.</p>
+      </div>
+    </div>
+    <div class="watch-box" id="notifyBox">
+      <p><strong>Notifications</strong></p>
+      <p class="muted small">
+        Pop-ups come from wHawk itself, so they work the same inside AppDeck and on their own, on every
+        system wHawk runs on. One goes out when an alert is first seen, and again every half hour while it
+        is still there and not acknowledged. Webhooks follow the same severity choice.
+      </p>
+      <div class="notify-row">
+        <label class="chk"><input type="checkbox" id="notifyDesktop"> Pop-up notifications</label>
+        <label class="chk"><input type="checkbox" id="notifySound"> Sound</label>
+        <span id="notifyMethod" class="muted small"></span>
+      </div>
+      <p class="muted small notify-pick"><strong>Tell me about:</strong></p>
+      <div class="notify-row" id="notifySevs" role="group" aria-label="Severities to be notified about">
+        <label class="chk sev critical"><input type="checkbox" value="critical"> Critical</label>
+        <label class="chk sev high"><input type="checkbox" value="high"> High</label>
+        <label class="chk sev medium"><input type="checkbox" value="medium"> Medium</label>
+        <label class="chk sev low"><input type="checkbox" value="low"> Low</label>
+        <label class="chk sev info"><input type="checkbox" value="info"> Info</label>
+      </div>
+      <div class="btnrow">
+        <button id="notifyTest" class="btn small" type="button">Send a test notification</button>
+        <span id="notifyState" class="muted small" role="status"></span>
+      </div>
+    </div>
+    <div class="watch-box">
+      <p><strong>Export alerts</strong></p>
+      <p class="muted small">
+        Every recorded alert with its evidence, as one JSON file — an incident record to keep or share.
+        Opened in a browser it downloads. Inside AppDeck, wHawk saves it to its own folder and shows
+        where — the launcher needs no access for it.
+      </p>
+      <div class="btnrow"><button id="exportBtn" class="btn">⇩ Export alerts</button></div>
+      <p id="exportNote" class="muted small" hidden></p>
+    </div>
+    <div class="watch-box">
+      <p><strong>wTower connection</strong></p>
+      <p class="muted small">
+        wHawk reads live connections and privacy events from wTower over loopback. Without it, local checks still run,
+        but connection-backed alerts and auto-blocking are paused.
+      </p>
+      <div id="monitorPanel" class="monitor"><p class="muted">loading…</p></div>
+    </div>
+    <div class="watch-box">
+      <p><strong>Watched folders &amp; files</strong></p>
+      <p class="muted small">
+        One path per line. Every application touching one of them alerts at High, online or not —
+        the folder's own app included. Indexers and backup services never alert.
+      </p>
+      <textarea id="watchPaths" class="mono" rows="4" spellcheck="false" aria-label="Watched folders and files"
+        placeholder="/Users/you/.ssh&#10;~/Documents/Invoices&#10;/Volumes/USB-Stick"></textarea>
+      <div class="btnrow">
+        <button id="watchSave" class="btn small" type="button">Save watched paths</button>
+        <span id="watchState" class="muted small" role="status"></span>
+      </div>
+      <p class="muted small">
+        <strong>How complete this is:</strong> a file still open when wHawk scans (every fast tick) is caught here.
+        One opened and closed between scans — a key read in a few milliseconds — is only caught by wTower's file
+        watcher: <span id="watchHint">in wTower, click <strong>Grant</strong> on the Files chip and add these folders to its watched folders.</span>
+      </p>
+    </div>
+  </section>
+
+  <section id="resourcesView" class="panel permission-view" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Resources</h2>
+        <p class="muted small">What is eating CPU and memory, sampled with every scan. The alert thresholds fire
+          when a process stays over the line for two consecutive scans — one hot sample is noise.</p>
+      </div>
+      <div class="btnrow">
+        <button id="refreshResources" class="btn ghost small">⟳ Refresh</button>
+      </div>
+    </div>
+    <div class="watch-box">
+      <p><strong>Alert thresholds</strong></p>
+      <div class="res-alert-row">
+        <label class="chk"><input type="checkbox" id="resAlertEnabled"> Alert on threshold breaches</label>
+        <label class="chk">CPU <input type="number" id="resAlertCpu" min="1" max="100" step="1" aria-label="CPU percent threshold"> %</label>
+        <label class="chk">Memory <input type="number" id="resAlertMem" min="16" step="16" aria-label="Memory threshold in megabytes"> MB</label>
+        <button id="resAlertSave" class="btn small" type="button">Save thresholds</button>
+        <span id="resAlertState" class="muted small" role="status"></span>
+      </div>
+      <p class="muted small" id="resAlertHelp">
+        CPU is percent of one core — a process can exceed 100 when it uses several. Memory is resident
+        (RAM the process holds). Indexers, backup services and wHawk itself never alert.
+      </p>
+    </div>
+    <div class="res-grid">
+      <div class="res-card">
+        <h3>Top CPU</h3>
+        <div id="resCpuTable"></div>
+      </div>
+      <div class="res-card">
+        <h3>Top memory</h3>
+        <div id="resMemTable"></div>
+      </div>
+    </div>
+    <p id="resMeta" class="muted small"></p>
+  </section>
 
   <section id="portsView" class="panel permission-view" hidden>
     <div class="panel-head">
@@ -129,7 +286,7 @@
       <select id="portExposure" aria-label="Filter by network exposure">
         <option value="">All bind scopes</option>
         <option value="loopback">Loopback only</option>
-        <option value="network_interface">Network interface</option>
+        <option value="network_interface">External</option>
         <option value="all_interfaces">All interfaces</option>
         <option value="unknown">Unknown scope</option>
       </select>
@@ -150,7 +307,7 @@
     <div class="panel-head">
       <div>
         <h2>App Access</h2>
-        <p class="muted small">Reported grants and sandbox capabilities for installed apps. An unknown or missing entry is not the same as denied. Apps start collapsed; click one to expand its grants.</p>
+        <p class="muted small">Reported grants and sandbox capabilities for installed apps. An unknown or missing entry is not the same as denied.</p>
       </div>
       <div class="btnrow">
         <button class="btn ghost small guardrail-toggle" aria-pressed="true"
@@ -220,7 +377,7 @@
     <div class="panel-head">
       <div>
         <h2>Live Access</h2>
-        <p class="muted small">Apps holding or attempting access to the microphone, camera, password-manager data or sensitive files right now — wHawk's own per-OS scan plus wTower's privacy events (camera/mic use the local scan can't see, e.g. without Full Disk Access), refreshed every fast tick. Apps start collapsed; click one to expand its accesses. Each expanded row has a <strong>popup on/off</strong> button that silences alerts for that one app+file pair only — the app's other files still alert. Recently-used rows (TCC, consent store, monitor events) carry a timestamp instead of a "live" badge. The summary tiles filter the list; "live right now" toggles the live-only filter.</p>
+        <p class="muted small">Apps holding or recently accessing the microphone, camera, password-manager data, or sensitive files (local scan + wTower privacy events), refreshed every fast tick.</p>
       </div>
       <div class="btnrow">
         <button id="refreshSensitive" class="btn ghost small">⟳ Refresh</button>
@@ -238,6 +395,7 @@
         <option value="microphone">Microphone</option>
         <option value="password_manager">Password managers</option>
         <option value="sensitive_file">Sensitive files</option>
+        <option value="watched">Watched paths</option>
       </select>
       <label class="chk"><input type="checkbox" id="sensitiveLiveOnly"> live only</label>
       <button id="toggleSensitiveGroups" class="btn ghost small" type="button" disabled>Expand all</button>
@@ -255,10 +413,12 @@
       <br>
       <strong>Who gets alerted:</strong> camera/mic use (higher when the same app holds a
       public outbound connection), password-manager data read by anything outside the
-      manager family, and sensitive files held alongside a public connection. Browsers and
-      updaters (<code>quiet_apps</code>) and system indexers/backup services are listed
-      but not alerted. Windows has no supported per-app open-file enumeration —
-      file/password-manager rows there need wTower file events.
+      manager family, sensitive files held alongside a public connection, and any application
+      touching a path on your watched list (Settings). Browsers and
+      updaters (<code>quiet_apps</code>), system indexers/backup services, and an app touching
+      its own data folder (its own cookie or login store — verified against the app bundle
+      it runs from, not its name) are listed but not alerted. Windows has no supported
+      per-app open-file enumeration — file/password-manager rows there need wTower file events.
     </p>
   </section>
 
@@ -266,7 +426,7 @@
     <div class="panel-head">
       <div>
         <h2>Exclusions</h2>
-        <p class="muted small">Per-app silences. <strong>Watchdog</strong> stops that app's alerts and notifications entirely (they are never recorded); <strong>Auto-ack</strong> keeps recording the app's alerts (history + hit counts) but lands them pre-acked — no popup, hidden by "hide acked"; <strong>Live Access</strong> and <strong>App Access</strong> hide the app from those tabs. Matching is case-insensitive by name, so "zcode" also covers "ZCode Helper" — names that overlap this way share one exclusion state and are grouped onto a single row (shortest name on top, the rest listed as <em>also seen as</em>). Only apps holding a current permission grant, or seen in alerts or Live Access, are listed. Apps with unacked watchdog alerts are listed first with a <strong>watchdog firing</strong> badge — each alert row also has <strong>🔕 exclude</strong> and <strong>🤫 auto-ack</strong> buttons that silence its app in one click. Below an app you'll also find its <strong>per-target</strong> exclusions (one file of that app only — set from Live Access's popup button). Rows for apps no current scan sees — probably uninstalled — are hidden from this list (their exclusions keep working; the row returns if the app shows up in a scan again); the <strong>Not seen (uninstalled)</strong> state filter reveals them for review, and <strong>Remove not-installed</strong> purges them for good.</p>
+        <p class="muted small">Per-app silences: <strong>Watchdog</strong> suppresses alerts entirely; <strong>Auto-ack</strong> records alerts pre-acked (no popup); <strong>Live Access</strong> and <strong>App Access</strong> hide the app from those tabs. Matching is case-insensitive and groups overlapping names. Below an app are its per-target file exclusions.</p>
       </div>
       <div class="btnrow">
         <button id="refreshExclusions" class="btn ghost small">⟳ Refresh</button>
@@ -345,6 +505,6 @@
   <span class="muted">wHawk detects &amp; alerts — it does not block. Pair with wTower's enforcement for that.</span>
 </footer>
 
-<script src="/web/app.js"></script>
+<script src="web/app.js"></script>
 </body>
 </html>

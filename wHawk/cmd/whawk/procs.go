@@ -27,6 +27,13 @@ type Proc struct {
 	Path          string `json:"path,omitempty"`
 	Zombie        bool   `json:"zombie"`
 	ParentMissing bool   `json:"parent_missing,omitempty"`
+	// Resource sample, for the Resources view. CpuPct is filled by the
+	// darwin/BSD ps sampler; CpuTime (total CPU seconds since start) is
+	// what Linux and Windows report, and the engine turns the delta
+	// between two scans into CpuPct. RssBytes is resident memory.
+	CpuPct   float64 `json:"cpu_pct,omitempty"`
+	CpuTime  float64 `json:"cpu_time,omitempty"`
+	RssBytes int64   `json:"rss_bytes,omitempty"`
 }
 
 func listProcs() ([]Proc, error) {
@@ -75,6 +82,19 @@ func procsLinux() ([]Proc, error) {
 		ppid, _ := strconv.Atoi(rest[1])
 		state := rest[0]
 		p := Proc{Pid: pid, Ppid: ppid, Name: filepath.Base(name), State: state}
+		// stat fields after state: utime(14) stime(15) … rss(24) — indexes
+		// 11, 12 and 21 in rest. utime+stime are in USER_HZ ticks (fixed at
+		// 100 for /proc on Linux); rss is in pages.
+		if len(rest) >= 22 {
+			if ut, err := strconv.ParseFloat(rest[11], 64); err == nil {
+				if st, err := strconv.ParseFloat(rest[12], 64); err == nil {
+					p.CpuTime = (ut + st) / 100
+				}
+			}
+			if pages, err := strconv.ParseInt(rest[21], 10, 64); err == nil && pages > 0 {
+				p.RssBytes = pages * int64(os.Getpagesize())
+			}
+		}
 		if strings.HasPrefix(name, "/") {
 			p.Path = name
 		} else if link, err := os.Readlink(filepath.Join("/proc", e.Name(), "exe")); err == nil {
@@ -128,36 +148,47 @@ func procsPS() ([]Proc, error) {
 
 func procsWin() ([]Proc, error) {
 	ps := `$ErrorActionPreference='SilentlyContinue';` +
-		`Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath |` +
-		` ConvertTo-Json -Compress`
+		`Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,` +
+		`KernelModeTime,UserModeTime,WorkingSetSize | ConvertTo-Json -Compress`
 	outStr, err := RunOut(20*time.Second, "powershell", "-NoProfile", "-Command", ps)
 	if err != nil {
 		return nil, err
 	}
+	return parseWinProcs(outStr)
+}
+
+// parseWinProcs reads the Win32_Process JSON. KernelModeTime/UserModeTime
+// are 100-ns units (the CIM convention); WorkingSetSize is bytes.
+func parseWinProcs(out string) ([]Proc, error) {
 	type row struct {
-		ProcessID       int    `json:"ProcessId"`
-		ParentProcessID int    `json:"ParentProcessId"`
-		Name            string `json:"Name"`
-		ExecutablePath  string `json:"ExecutablePath"`
+		ProcessID       int     `json:"ProcessId"`
+		ParentProcessID int     `json:"ParentProcessId"`
+		Name            string  `json:"Name"`
+		ExecutablePath  string  `json:"ExecutablePath"`
+		KernelModeTime  float64 `json:"KernelModeTime"`
+		UserModeTime    float64 `json:"UserModeTime"`
+		WorkingSetSize  int64   `json:"WorkingSetSize"`
 	}
 	var rows []row
-	if err := json.Unmarshal([]byte(outStr), &rows); err != nil {
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		// single object when only one process matches
 		var one row
-		if err2 := json.Unmarshal([]byte(outStr), &one); err2 != nil {
+		if err2 := json.Unmarshal([]byte(out), &one); err2 != nil {
 			return nil, err
 		}
 		rows = []row{one}
 	}
-	out := []Proc{}
+	outP := []Proc{}
 	for _, r := range rows {
 		p := Proc{Pid: r.ProcessID, Ppid: r.ParentProcessID,
-			Name: r.Name, Path: r.ExecutablePath}
+			Name: r.Name, Path: r.ExecutablePath,
+			CpuTime:  (r.KernelModeTime + r.UserModeTime) / 1e7,
+			RssBytes: r.WorkingSetSize}
 		// Windows has no true zombies; a process whose parent is gone shows
 		// up once ParentProcessId no longer resolves — flagged below.
-		out = append(out, p)
+		outP = append(outP, p)
 	}
-	return out, nil
+	return outP, nil
 }
 
 // ------------------------------------------------------------- checks ----

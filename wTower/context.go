@@ -52,6 +52,9 @@ type Ctx struct {
 
 	batteryMu sync.Mutex
 	battery   map[string]any
+
+	energyMu   sync.Mutex
+	energyStat map[string]any // {"method": ..., "elevated": ...} live labels
 }
 
 // NewCtx creates the application context.
@@ -125,4 +128,20 @@ func (c *Ctx) SetBattery(info map[string]any) {
 	c.batteryMu.Lock()
 	c.battery = info
 	c.batteryMu.Unlock()
+}
+
+// EnergyStatus returns the live energy-collector labels: the measurement
+// method in use ("powermetrics" | "energy-impact" | "rapl" | "cpu-share") and
+// whether the process currently runs elevated (nil before the first sample).
+func (c *Ctx) EnergyStatus() map[string]any {
+	c.energyMu.Lock()
+	defer c.energyMu.Unlock()
+	return c.energyStat
+}
+
+// SetEnergyStatus replaces the energy method/elevation labels.
+func (c *Ctx) SetEnergyStatus(stat map[string]any) {
+	c.energyMu.Lock()
+	c.energyStat = stat
+	c.energyMu.Unlock()
 }

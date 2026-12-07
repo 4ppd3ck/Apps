@@ -20,10 +20,16 @@
   <nav class="view-switch" id="view-switch" aria-label="Main views">
     <button id="view-dashboard" class="view-btn active" type="button"
             aria-pressed="true" title="Live at-a-glance traffic view">Dashboard</button>
-    <button id="view-tables" class="view-btn" type="button"
-            aria-pressed="false" title="Detail and event tables">Tables</button>
+    <button id="view-network" class="view-btn" type="button"
+            aria-pressed="false" title="Connection history, sites, visits and countries">Network</button>
+    <button id="view-events" class="view-btn" type="button"
+            aria-pressed="false" title="Privacy, file, network and system events">Events</button>
+    <button id="view-protection" class="view-btn" type="button"
+            aria-pressed="false" title="Firewall rules and DNS shield">Protection</button>
     <button id="view-system" class="view-btn" type="button"
-            aria-pressed="false" title="Battery, power and system vitals">System</button>
+            aria-pressed="false" title="Battery, power and per-app energy">Battery &amp; Power</button>
+    <button id="view-heatmaps" class="view-btn" type="button"
+            aria-pressed="false" title="Hourly network and energy heatmaps">Heatmaps</button>
     <button id="view-report" class="view-btn" type="button"
             aria-pressed="false" title="Usage report">Report</button>
   </nav>
@@ -36,7 +42,7 @@
 </header>
 
 <div class="toolbar">
-  <label>History
+  <label id="hist-range-wrap">History
     <select id="hist-range" class="filter">
       <option value="5">5 min</option>
       <option value="15">15 min</option>
@@ -46,7 +52,7 @@
       <option value="1440">24 hrs</option>
     </select>
   </label>
-  <span class="toolbar-sep"></span>
+  <span class="toolbar-sep" id="hist-range-sep"></span>
   <label for="theme-select">Theme</label>
   <select id="theme-select" class="filter" title="select dashboard theme"></select>
   <span id="theme-msg" role="status"></span>
@@ -139,9 +145,25 @@
 <section class="panel" id="traffic-panel">
   <div class="panel-head">
     <h2>Traffic (all interfaces)</h2>
+    <div class="head-controls">
+      <label class="active-toggle series-toggle"
+             title="receive rate on every interface except loopback (internet + LAN)">
+        <input type="checkbox" id="traffic-series-down" checked>
+        <i class="series-swatch series-down"></i>Download
+      </label>
+      <label class="active-toggle series-toggle"
+             title="transmit rate on every interface except loopback (internet + LAN)">
+        <input type="checkbox" id="traffic-series-up" checked>
+        <i class="series-swatch series-up"></i>Upload
+      </label>
+      <label class="active-toggle series-toggle"
+             title="loopback traffic (this device talking to itself); greyed out while the chart window holds none">
+        <input type="checkbox" id="traffic-series-local" checked>
+        <i class="series-swatch series-local"></i>Local
+      </label>
+    </div>
   </div>
   <canvas id="chart" height="130"></canvas>
-  <div class="panel-foot">solid: internet interfaces &middot; dashed: loopback (local dashboard traffic)</div>
 </section>
 
 <section class="panel" id="live-connections-panel">
@@ -153,9 +175,14 @@
         <option value="flat">Flat list</option>
       </select>
       <span id="app-live-conns"></span>
+      <select id="protocol-live-conns" class="filter" title="filter live connections by protocol">
+        <option value="">All protocols</option>
+        <option value="TCP">TCP</option>
+        <option value="UDP">UDP</option>
+      </select>
       <select id="scope-live-conns" class="filter" title="filter live connections by scope">
         <option value="">All connections</option>
-        <option value="external">External</option>
+        <option value="external" selected>External</option>
         <option value="internal">Internal (LAN + loopback)</option>
         <option value="lan">LAN</option>
         <option value="loopback">Loopback</option>
@@ -192,7 +219,6 @@
       <tbody><tr><td colspan="13" class="dim">waiting for connection data&hellip;</td></tr></tbody>
     </table>
   </div>
-  <div class="panel-foot">geo: ip-api.com &middot; cached</div>
 </section>
 
 <section class="panel" id="geo-countries-panel">
@@ -234,7 +260,7 @@
       <tbody><tr><td colspan="9" class="dim">waiting for destination data&hellip;</td></tr></tbody>
     </table>
   </div>
-  <div class="panel-foot">from connection history &middot; geo: ip-api.com &middot; cached</div>
+  <div class="panel-foot">from connection history</div>
 </section>
 
 <section class="panel" id="sites-panel">
@@ -287,11 +313,47 @@
     loopback rows are named after the listening process</div>
 </section>
 
+<section class="panel" id="lan-devices-panel">
+  <div class="panel-head">
+    <h2>LAN devices <span class="tag tag-net" id="lan-devices-count">0</span></h2>
+    <div class="head-controls">
+      <button id="lan-scan-btn" class="purge-btn" type="button" title="rebuild the device list from a fresh scan — devices it doesn't see are dropped; custom names are kept">Scan LAN</button>
+      <select id="lan-status-filter" class="filter" title="filter online/offline devices">
+        <option value="all" selected>All devices</option>
+        <option value="online">Online only</option>
+        <option value="offline">Offline only</option>
+      </select>
+      <input class="filter filter-search" id="lan-search" type="search" placeholder="filter IP, MAC, vendor&hellip;">
+      <label class="filter" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="emit an alert event when an unknown device joins the LAN">
+        <input type="checkbox" id="lan-note-new"> Note new devices
+      </label>
+    </div>
+  </div>
+  <div class="lan-notice" id="lan-mac-notice" hidden>
+    <span>macOS is hiding MAC addresses: wTower has no <b>Local Network</b> access yet. Click <b>Scan LAN</b> and choose <b>Allow</b> when macOS asks for wTower — the list refills on its own. No prompt, or it was declined? Check wTower here:</span>
+    <button id="lan-mac-notice-open" class="purge-btn" type="button">Open Local Network settings</button>
+  </div>
+  <div class="tbl-wrap">
+    <table id="tbl-lan-devices">
+      <thead><tr>
+        <th>Name / Host</th>
+        <th>IP</th>
+        <th>MAC</th>
+        <th>Vendor</th>
+        <th>Role</th>
+        <th>First seen</th>
+        <th>Last seen</th>
+        <th></th>
+      </tr></thead>
+      <tbody><tr><td colspan="8" class="dim">click Scan LAN to discover local devices</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
   <section class="panel" id="connections-panel">
     <div class="panel-head">
       <div class="connection-history-title">
         <h2>Connection history</h2>
-        <span class="tag tag-net">saved observations · not live</span>
         <span id="connections-summary-count" class="connection-summary-count"></span>
       </div>
       <div class="head-controls">
@@ -337,12 +399,32 @@
     <div id="connections-list" class="connections-list"><div class="empty">loading saved connection history&hellip;</div></div>
   </section>
 <section class="panel" id="top-apps-panel">
-  <div class="panel-head"><h2>Top apps by traffic</h2></div>
+  <div class="panel-head">
+    <h2>Top apps</h2>
+    <div class="head-controls">
+      <select id="scope-top-apps" class="filter" title="filter top apps by connection scope">
+        <option value="">All connections</option>
+        <option value="external" selected>External</option>
+        <option value="internal">Internal (LAN + loopback)</option>
+        <option value="lan">LAN</option>
+        <option value="loopback">Loopback</option>
+      </select>
+    </div>
+  </div>
   <div id="top-apps" class="top-apps"><div class="empty">waiting for data&hellip;</div></div>
 </section>
 <section class="panel" id="connection-summary-panel">
-  <div class="panel-head"><h2>Connections by protocol &amp; state</h2></div>
-  <div class="tbl-wrap summary-table-wrap">
+  <div class="panel-head">
+    <h2>Protocols &amp; states</h2>
+    <div class="head-controls">
+      <select id="scope-conn-summary" class="filter" title="filter protocol & state summary by scope">
+        <option value="">All connections</option>
+        <option value="external" selected>External</option>
+        <option value="internal">Internal (LAN + loopback)</option>
+      </select>
+    </div>
+  </div>
+  <div class="tbl-wrap">
     <table id="tbl-connection-summary">
       <thead><tr>
         <th class="sortable" data-sort="proto">Protocol</th>
@@ -356,14 +438,35 @@
 
 <section class="panel" id="heatmap-panel">
   <div class="panel-head">
-    <h2>Activity by hour</h2>
-    <label class="head-controls">window
+    <h2>Network activity by hour</h2>
+    <div class="head-controls">
       <select id="heatmap-range" class="filter" title="how far back the heatmap aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
         <option value="24" selected>Last 24 hours</option>
         <option value="72">Last 3 days</option>
         <option value="168">Last 7 days</option>
       </select>
-    </label>
+      <select id="heatmap-scope" class="filter" title="filter heatmap by connection scope">
+        <option value="external" selected>External</option>
+        <option value="internal">Internal (LAN + loopback)</option>
+        <option value="lan">LAN</option>
+        <option value="loopback">Loopback</option>
+        <option value="all">All connections</option>
+      </select>
+      <select id="heatmap-limit" class="filter" title="maximum number of apps to show">
+        <option value="12" selected>Top 12 apps</option>
+        <option value="25">Top 25 apps</option>
+        <option value="0">All apps</option>
+      </select>
+      <select id="heatmap-scale" class="filter" title="color intensity scale">
+        <option value="log" selected>Log scale</option>
+        <option value="linear">Linear scale</option>
+      </select>
+      <input class="filter filter-search" id="filter-heatmap" type="search"
+             aria-label="Filter heatmap apps" placeholder="Filter app…">
+    </div>
   </div>
   <div id="heatmap" class="heatmap-grid"><div class="empty">waiting for connection history&hellip;</div></div>
   <div class="heatmap-legend">quieter
@@ -375,12 +478,173 @@
   </div>
 </section>
 
+<section class="panel" id="data-heatmap-panel">
+  <div class="panel-head">
+    <h2>Data usage by hour</h2>
+    <div class="head-controls">
+      <select id="data-heatmap-range" class="filter" title="how far back the data heatmap aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+      <select id="data-heatmap-dir" class="filter" title="traffic direction">
+        <option value="total" selected>Total (↓ + ↑)</option>
+        <option value="in">Download (↓)</option>
+        <option value="out">Upload (↑)</option>
+      </select>
+      <select id="data-heatmap-scope" class="filter" title="filter data heatmap by connection scope">
+        <option value="external" selected>External</option>
+        <option value="internal">Internal (LAN + loopback)</option>
+        <option value="lan">LAN</option>
+        <option value="loopback">Loopback</option>
+        <option value="all">All scopes</option>
+      </select>
+      <select id="data-heatmap-limit" class="filter" title="maximum number of apps to show">
+        <option value="12" selected>Top 12 apps</option>
+        <option value="25">Top 25 apps</option>
+        <option value="0">All apps</option>
+      </select>
+      <select id="data-heatmap-scale" class="filter" title="color intensity scale">
+        <option value="log" selected>Log scale</option>
+        <option value="linear">Linear scale</option>
+      </select>
+      <input class="filter filter-search" id="filter-data-heatmap" type="search"
+             aria-label="Filter data heatmap apps" placeholder="Filter app…">
+    </div>
+  </div>
+  <div id="data-heatmap" class="heatmap-grid"><div class="empty">waiting for per-app traffic buckets&hellip;</div></div>
+  <div class="heatmap-legend">quieter
+    <i style="background:var(--inset)"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 25%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 55%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 85%, var(--inset))"></i>
+    busier &middot; bytes transferred per app and local hour
+  </div>
+</section>
+
+<section class="panel" id="energy-apps-heatmap-panel">
+  <div class="panel-head">
+    <h2>App energy by hour</h2>
+    <div class="head-controls">
+      <select id="energy-apps-heatmap-range" class="filter" title="how far back the app energy heatmap aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+      <select id="energy-apps-heatmap-limit" class="filter" title="maximum number of apps to show">
+        <option value="12" selected>Top 12 apps</option>
+        <option value="25">Top 25 apps</option>
+        <option value="0">All apps</option>
+      </select>
+      <select id="energy-apps-heatmap-scale" class="filter" title="color intensity scale">
+        <option value="log" selected>Log scale</option>
+        <option value="linear">Linear scale</option>
+      </select>
+      <input class="filter filter-search" id="filter-energy-apps-heatmap" type="search"
+             aria-label="Filter app energy heatmap" placeholder="Filter app…">
+    </div>
+  </div>
+  <div id="energy-apps-heatmap" class="heatmap-grid"><div class="empty">waiting for energy samples&hellip;</div></div>
+  <div class="heatmap-legend">quieter
+    <i style="background:var(--inset)"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 25%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 55%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 85%, var(--inset))"></i>
+    busier &middot; energy impact (or CPU fallback) per app and local hour
+  </div>
+</section>
+
+<section class="panel" id="events-heatmap-panel">
+  <div class="panel-head">
+    <h2>Privacy &amp; file activity by hour</h2>
+    <div class="head-controls">
+      <select id="events-heatmap-range" class="filter" title="how far back the event heatmap aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+      <select id="events-heatmap-category" class="filter" title="event category">
+        <option value="privacy" selected>Privacy &amp; sensors</option>
+        <option value="file">File activity</option>
+        <option value="system">System &amp; focus</option>
+        <option value="all">Privacy + File</option>
+      </select>
+      <select id="events-heatmap-limit" class="filter" title="maximum number of apps to show">
+        <option value="12" selected>Top 12 apps</option>
+        <option value="25">Top 25 apps</option>
+        <option value="0">All apps</option>
+      </select>
+      <select id="events-heatmap-scale" class="filter" title="color intensity scale">
+        <option value="log" selected>Log scale</option>
+        <option value="linear">Linear scale</option>
+      </select>
+      <input class="filter filter-search" id="filter-events-heatmap" type="search"
+             aria-label="Filter event heatmap apps" placeholder="Filter app…">
+    </div>
+  </div>
+  <div id="events-heatmap" class="heatmap-grid"><div class="empty">waiting for recorded events&hellip;</div></div>
+  <div class="heatmap-legend">quieter
+    <i style="background:var(--inset)"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 25%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 55%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 85%, var(--inset))"></i>
+    busier &middot; events per app and local hour
+  </div>
+</section>
+
+<section class="panel" id="domains-heatmap-panel">
+  <div class="panel-head">
+    <h2>Top domains by day</h2>
+    <div class="head-controls">
+      <select id="domains-heatmap-days" class="filter" title="number of days to show">
+        <option value="7">Last 7 days</option>
+        <option value="14" selected>Last 14 days</option>
+        <option value="30">Last 30 days</option>
+      </select>
+      <select id="domains-heatmap-dir" class="filter" title="traffic direction">
+        <option value="total" selected>Total (↓ + ↑)</option>
+        <option value="in">Download (↓)</option>
+        <option value="out">Upload (↑)</option>
+      </select>
+      <select id="domains-heatmap-limit" class="filter" title="maximum number of domains to show">
+        <option value="12" selected>Top 12 domains</option>
+        <option value="25">Top 25 domains</option>
+        <option value="0">All domains</option>
+      </select>
+      <select id="domains-heatmap-scale" class="filter" title="color intensity scale">
+        <option value="log" selected>Log scale</option>
+        <option value="linear">Linear scale</option>
+      </select>
+      <input class="filter filter-search" id="filter-domains-heatmap" type="search"
+             aria-label="Filter domain heatmap" placeholder="Filter domain…">
+    </div>
+  </div>
+  <div id="domains-heatmap" class="heatmap-grid"><div class="empty">waiting for domain traffic rollup&hellip;</div></div>
+  <div class="heatmap-legend">quieter
+    <i style="background:var(--inset)"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 25%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 55%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 85%, var(--inset))"></i>
+    busier &middot; bytes transferred per domain and calendar day
+  </div>
+</section>
+
 <section class="panel" id="visits-panel">
   <div class="panel-head">
     <h2>Site visits</h2>
     <div class="head-controls">
       <select id="visits-range" class="filter" title="how far back visits are reconstructed">
-        <option value="1">Last hour</option>
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
         <option value="6">Last 6 hours</option>
         <option value="24" selected>Last 24 hours</option>
         <option value="72">Last 3 days</option>
@@ -428,9 +692,33 @@
     bytes: per-connection counters (exact per visit; unavailable on some platforms)</div>
 </section>
 
+<section class="panel" id="energy-panel" style="display:none">
+  <div class="panel-head">
+    <h2>Battery drain</h2>
+    <div class="head-controls">
+      <span id="energy-now" class="dim"></span>
+      <span id="energy-drain" class="energy-drain-stat"></span>
+      <span id="energy-method" class="tag"></span>
+      <select id="energy-range" class="filter" title="how far back the energy panel aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+    </div>
+  </div>
+  <div id="energy-chart" class="energy-chart"></div>
+  <div class="panel-foot" id="energy-foot">energy impact is the OS's relative
+    per-process score (Activity Monitor's Energy tab) &middot; battery share is an
+    estimate: the measured drain split by each app's share of that energy
+    &middot; samples every minute, kept for the retention window</div>
+</section>
+
 <section class="panel" id="battery-panel" style="display:none">
   <div class="panel-head">
-    <h2>Battery &amp; power</h2>
+    <h2>System vitals &amp; power</h2>
     <div class="head-controls">
       <select id="gauge-style" class="filter" title="gauge style">
         <option value="gauges-solid">Solid</option>
@@ -438,7 +726,8 @@
         <option value="gauges-segmented">Segmented</option>
         <option value="gauges-neon">Neon</option>
       </select>
-      <span id="battery-summary" class="dim"></span>
+      <input class="filter filter-search" id="filter-power" type="search"
+             aria-label="Filter power consumers" placeholder="Filter app&hellip;">
     </div>
   </div>
   <div id="thermal-alert" class="thermal-alert" hidden></div>
@@ -478,12 +767,70 @@
     </div>
     <div class="tbl-wrap">
       <table id="tbl-power">
-        <thead><tr><th>App</th><th>CPU %</th><th>Runtime</th></tr></thead>
+        <thead><tr><th>App</th><th class="num">CPU %</th><th class="num">Runtime</th></tr></thead>
         <tbody></tbody>
       </table>
-      <div class="dim" style="padding:5px 10px; font-size:11px">CPU% is the
-        available power proxy (no kernel power API needed); runtime = process age.</div>
     </div>
+  </div>
+</section>
+
+<section class="panel" id="energy-apps-panel" style="display:none">
+  <div class="panel-head">
+    <h2>Per-app energy</h2>
+    <div class="head-controls">
+      <select id="energy-apps-range" class="filter" title="how far back the energy table aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+      <input class="filter filter-search" id="filter-energy" type="search"
+             aria-label="Filter apps" placeholder="Filter app…">
+    </div>
+  </div>
+  <div class="tbl-wrap energy-apps">
+    <table id="tbl-energy">
+      <thead><tr>
+        <th class="sortable" data-sort="app">App</th>
+        <th class="num sortable" data-sort="share" title="share of the summed per-app energy metric over the window">Energy share</th>
+        <th class="num sortable" data-sort="drain_pct" title="estimated battery % consumed over the window while discharging">Est. battery used</th>
+        <th class="num sortable" data-sort="cpu">CPU-time</th>
+      </tr></thead>
+      <tbody><tr><td colspan="4" class="dim">waiting for energy samples&hellip;</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" id="energy-heatmap-panel" style="display:none">
+  <div class="panel-head">
+    <h2>Energy by hour</h2>
+    <div class="head-controls">
+      <select id="energy-heat-range" class="filter" title="how far back the energy heatmap aggregates">
+        <option value="1">Last 1 hour</option>
+        <option value="3">Last 3 hours</option>
+        <option value="6">Last 6 hours</option>
+        <option value="24" selected>Last 24 hours</option>
+        <option value="72">Last 3 days</option>
+        <option value="168">Last 7 days</option>
+      </select>
+      <select id="energy-heat-days" class="filter" title="filter by day of week">
+        <option value="all" selected>All days</option>
+        <option value="weekdays">Weekdays (Mon–Fri)</option>
+        <option value="weekends">Weekends (Sat–Sun)</option>
+      </select>
+      <input class="filter filter-search" id="filter-energy-heat" type="search"
+             aria-label="Highlight top app" placeholder="Filter top app…">
+    </div>
+  </div>
+  <div id="energy-heatmap" class="heatmap-grid"><div class="empty">waiting for energy samples&hellip;</div></div>
+  <div class="heatmap-legend">quieter
+    <i style="background:var(--inset)"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 25%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 55%, var(--inset))"></i>
+    <i style="background:color-mix(in srgb, var(--accent) 85%, var(--inset))"></i>
+    busier &middot; per-app energy by weekday and local hour
   </div>
 </section>
 
@@ -508,7 +855,7 @@
 
 <section class="panel" id="files-panel">
   <div class="panel-head">
-    <h2>File access <span class="tag tag-file">watched dirs</span></h2>
+    <h2>File events <span class="tag tag-file">watched dirs</span></h2>
     <div class="head-controls" id="fc-file">
       <button id="file-lock-btn" class="purge-btn" style="display:none" data-installed="0"
               title="file tracing privilege">&#128274;</button>
@@ -555,7 +902,7 @@
 <section class="panel" id="system-panel">
   <div class="panel-head">
     <div class="panel-title">
-      <h2>System &amp; devices</h2>
+      <h2>System events</h2>
       <span class="tag tag-sys">usb &middot; mounts &middot; logins &middot; app switches</span>
     </div>
     <div class="head-controls" id="fc-system">
@@ -578,38 +925,60 @@
       <button id="block-pause-btn" class="purge-btn" title="lift every enforced rule at once">&#9208; pause blocking</button>
       <button id="block-lock-btn" class="purge-btn" style="display:none" data-enforcing="0"
               title="blocking state">&#128275;</button>
-      <select id="block-action" class="filter" title="rule action — an allow rule is an exception that overrides broader block rules">
-        <option value="block" selected>&#9940; block</option>
-        <option value="allow">&#9989; allow (exception)</option>
-      </select>
-      <select id="block-type" class="filter" title="what to block">
-        <option value="ip">IP address</option>
-        <option value="connection">IP + port</option>
-        <option value="country">Country (all its IPs)</option>
-        <option value="list">Blocklist file</option>
-        <option value="provider">WGrid list</option>
-        <option value="paste">Paste IP list</option>
-        <option value="app">App (path)</option>
-      </select>
-      <input class="filter" id="block-ip" placeholder="IPv4, e.g. 203.0.113.7">
-      <input class="filter" id="block-port" placeholder="port" style="display:none">
-      <select id="block-country" class="filter" title="country to block" style="display:none">
-        <option value="">— pick a country —</option>
-      </select>
-      <input class="filter" id="block-list" placeholder="/path/to/blocklist.txt" style="display:none"
-             title="one IPv4/CIDR per line — see sample-blocklist.txt in the config scripts folder">
-      <select id="block-provider" class="filter" title="WGrid list (provider) to block" style="display:none">
-        <option value="">— loading WGrid lists… —</option>
-      </select>
-      <input class="filter" id="block-paste-name" placeholder="list name, e.g. my-list" style="display:none">
-      <textarea id="block-paste" class="filter" rows="2" style="display:none"
-        placeholder="one IPv4/CIDR per line&#10;203.0.113.10&#10;198.51.100.0/24"></textarea>
-      <input class="filter" id="block-app" placeholder="/path/to/executable" style="display:none">
-      <button id="block-add" class="purge-btn" title="add a firewall block rule">&#9940; block</button>
+      <button id="block-form-toggle" class="purge-btn" type="button" title="add a firewall block or allow rule">+ add rule</button>
       <button id="block-reapply" class="purge-btn" title="retry applying queued blocks">re-apply</button>
       <button id="block-helper-update" class="purge-btn group-toggle" type="button" style="display:none"
               title="reinstall the firewall helper so allow rules can enforce (password once)">update helper</button>
+      <input class="filter filter-search" id="filter-blocks" type="search"
+             aria-label="Search firewall rules" placeholder="Search target, type&hellip;">
+      <button id="clear-blocks-filters" class="purge-btn clear-filters-btn"
+              type="button" title="clear firewall rule filters">Clear</button>
     </div>
+  </div>
+  <div id="block-add-form" class="head-controls" style="display:none; padding: 8px 14px; border-bottom: 1px solid var(--border)">
+    <select id="block-action" class="filter" title="rule action — an allow rule is an exception that overrides broader block rules">
+      <option value="block" selected>&#9940; block</option>
+      <option value="allow">&#9989; allow (exception)</option>
+    </select>
+    <select id="block-type" class="filter" title="what to block">
+      <option value="ip">IP address</option>
+      <option value="connection">IP + port</option>
+      <option value="country">Country (all its IPs)</option>
+      <option value="list">Blocklist file</option>
+      <option value="provider">WGrid list</option>
+      <option value="paste">Paste IP list</option>
+      <option value="app">App (path)</option>
+    </select>
+    <input class="filter" id="block-ip" placeholder="IPv4, e.g. 203.0.113.7">
+    <input class="filter" id="block-port" placeholder="port" style="display:none">
+    <select id="block-country" class="filter" title="country to block" style="display:none">
+      <option value="">— pick a country —</option>
+    </select>
+    <input class="filter" id="block-list" placeholder="/path/to/blocklist.txt" style="display:none"
+           title="one IPv4/CIDR per line — see sample-blocklist.txt in the config scripts folder">
+    <select id="block-provider" class="filter" title="WGrid list (provider) to block" style="display:none">
+      <option value="">— loading WGrid lists… —</option>
+    </select>
+    <input class="filter" id="block-paste-name" placeholder="list name, e.g. my-list" style="display:none">
+    <textarea id="block-paste" class="filter" rows="2" style="display:none"
+      placeholder="one IPv4/CIDR per line&#10;203.0.113.10&#10;198.51.100.0/24"></textarea>
+    <input class="filter" id="block-app" placeholder="/path/to/executable" style="display:none">
+    <select id="block-ttl" class="filter" title="temporary rule: the block lifts itself when the TTL lapses">
+      <option value="" selected>permanent</option>
+      <option value="5m">5 min</option>
+      <option value="15m">15 min</option>
+      <option value="30m">30 min</option>
+      <option value="1h">1 hour</option>
+      <option value="6h">6 hours</option>
+      <option value="24h">24 hours</option>
+    </select>
+    <button id="block-add" class="purge-btn" title="add a firewall block rule">&#9940; block</button>
+    <button id="block-form-cancel" class="purge-btn" type="button">cancel</button>
+  </div>
+  <div id="profiles-bar" class="head-controls" style="padding: 6px 14px; border-bottom: 1px solid var(--border); gap: 6px; align-items: center;">
+    <span class="dim" style="font-size:12px">Profile:</span>
+    <span id="profiles-list" class="head-controls" style="gap:6px"></span>
+    <button id="profile-save-as" class="purge-btn" type="button" title="save current firewall &amp; DNS rules as a named profile">+ save as</button>
   </div>
   <div class="tbl-wrap tall">
     <table id="tbl-blocks">
@@ -618,6 +987,7 @@
         <th class="sortable" data-sort="action">Action</th>
         <th class="sortable" data-sort="type">Type</th>
         <th class="sortable" data-sort="target">Target</th>
+        <th class="sortable" data-sort="expires">Expires</th>
         <th class="sortable" data-sort="status">Status</th>
         <th class="sortable" data-sort="detail">Detail</th>
         <th></th></tr></thead>
@@ -638,26 +1008,43 @@
       <button id="dns-route-btn" class="purge-btn" style="display:none"
               title="route system DNS through the shield (loopback port 53 via the pf helper)">route system DNS</button>
       <button id="dns-log-btn" class="purge-btn" title="log queried domain names (memory only, wiped when turned off)">&#128221; log queries</button>
-      <select id="dns-rule-action" class="filter" title="block the target, or carve an allow exception out of a block">
-        <option value="block">&#9940; block</option>
-        <option value="allow">allow (exception)</option>
-      </select>
-      <select id="dns-rule-type" class="filter" title="domain: one name &middot; list: a file of domains &middot; provider: a domain list managed in WGrid">
-        <option value="domain">domain</option>
-        <option value="list">list (file)</option>
-        <option value="provider">WGrid list</option>
-      </select>
-      <input class="filter" id="dns-rule-domain" placeholder="domain, e.g. 4life.com" style="width:13em">
-      <input class="filter" id="dns-rule-list" placeholder="/path/to/domains.txt" style="width:15em;display:none">
-      <select id="dns-rule-provider" class="filter" title="WGrid list (provider) whose domains to block" style="display:none">
-        <option value="">&mdash; loading WGrid lists&hellip; &mdash;</option>
-      </select>
-      <button id="dns-rule-add" class="purge-btn" title="add the rule (applies immediately)">add rule</button>
-      <input class="filter" id="dns-list-name" placeholder="list name, e.g. mvps" style="width:11em">
-      <textarea id="dns-list-text" class="filter" rows="2" style="display:none;width:22em"
-        placeholder="paste domains: one per line, or a HOSTS file (0.0.0.0 ads.example.com)"></textarea>
-      <button id="dns-add-list" class="purge-btn" title="add a domain blocklist (allow-* names become allowlists)">add list</button>
+      <button id="dns-form-toggle" class="purge-btn" type="button" title="add a DNS rule or bulk domain list">+ add rule / list</button>
+      <input class="filter filter-search" id="filter-dns" type="search"
+             aria-label="Search DNS rules and lists" placeholder="Search rules, lists&hellip;">
+      <button id="clear-dns-filters" class="purge-btn clear-filters-btn"
+              type="button" title="clear DNS filters">Clear</button>
     </div>
+  </div>
+  <div id="dns-add-form" class="head-controls" style="display:none; padding: 8px 14px; border-bottom: 1px solid var(--border)">
+    <select id="dns-rule-action" class="filter" title="block the target, or carve an allow exception out of a block">
+      <option value="block">&#9940; block</option>
+      <option value="allow">allow (exception)</option>
+    </select>
+    <select id="dns-rule-type" class="filter" title="domain: one name &middot; list: a file of domains &middot; provider: a domain list managed in WGrid">
+      <option value="domain">domain</option>
+      <option value="list">list (file)</option>
+      <option value="provider">WGrid list</option>
+    </select>
+    <input class="filter" id="dns-rule-domain" placeholder="domain, e.g. 4life.com" style="width:13em">
+    <input class="filter" id="dns-rule-list" placeholder="/path/to/domains.txt" style="width:15em;display:none">
+    <select id="dns-rule-provider" class="filter" title="WGrid list (provider) whose domains to block" style="display:none">
+      <option value="">&mdash; loading WGrid lists&hellip; &mdash;</option>
+    </select>
+    <select id="dns-rule-ttl" class="filter" title="temporary rule: the block lifts itself when the TTL lapses">
+      <option value="" selected>permanent</option>
+      <option value="5m">5 min</option>
+      <option value="15m">15 min</option>
+      <option value="30m">30 min</option>
+      <option value="1h">1 hour</option>
+      <option value="6h">6 hours</option>
+      <option value="24h">24 hours</option>
+    </select>
+    <button id="dns-rule-add" class="purge-btn" title="add the rule (applies immediately)">add rule</button>
+    <input class="filter" id="dns-list-name" placeholder="list name, e.g. mvps" style="width:11em">
+    <textarea id="dns-list-text" class="filter" rows="2" style="display:none;width:22em"
+      placeholder="paste domains: one per line, or a HOSTS file (0.0.0.0 ads.example.com)"></textarea>
+    <button id="dns-add-list" class="purge-btn" title="add a domain blocklist (allow-* names become allowlists)">add list</button>
+    <button id="dns-form-cancel" class="purge-btn" type="button">cancel</button>
   </div>
   <div id="dns-banner" class="panel-foot" style="display:none"></div>
   <div id="dns-stats" class="panel-foot"><span class="dim">shield is off</span></div>
@@ -668,10 +1055,11 @@
         <th class="sortable" data-sort="action">Action</th>
         <th class="sortable" data-sort="type">Type</th>
         <th class="sortable" data-sort="value">Target</th>
+        <th class="sortable" data-sort="expires">Expires</th>
         <th class="sortable" data-sort="domains">Domains</th>
         <th class="sortable" data-sort="detail">Detail</th>
         <th></th></tr></thead>
-      <tbody><tr><td colspan="7" class="dim">no DNS rules yet &mdash; add one above, or paste a bulk list below</td></tr></tbody>
+      <tbody><tr><td colspan="8" class="dim">no DNS rules yet &mdash; add one above, or paste a bulk list below</td></tr></tbody>
     </table>
   </div>
   <div class="tbl-wrap">

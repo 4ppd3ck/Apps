@@ -211,7 +211,7 @@ func (d *DNSShield) migrateCustomList() {
 	_ = d.ctx.Cfg.Update(func(data map[string]any) { data["dns_custom_imported"] = true })
 	imported := 0
 	for _, dom := range readCustomListFile(d.listsDir()) {
-		if _, err := d.ctx.Store.AddDNSRule("domain", "block", dom, nil); err == nil {
+		if _, err := d.ctx.Store.AddDNSRule("domain", "block", dom, nil, RuleMeta{}); err == nil {
 			imported++
 		}
 	}
@@ -1428,7 +1428,7 @@ func (d *DNSShield) allowCoversLocked(dom string) bool {
 // rules covered by an allowlist are refused up front (the same contract the
 // one-click block button has: allow always wins, so the entry would be a
 // silent no-op).
-func (d *DNSShield) AddRule(rtype, action, value string) (int64, error) {
+func (d *DNSShield) AddRule(rtype, action, value string, meta RuleMeta) (int64, error) {
 	value = strings.TrimSpace(value)
 	if action != "allow" {
 		action = "block"
@@ -1507,7 +1507,7 @@ func (d *DNSShield) AddRule(rtype, action, value string) (int64, error) {
 	if d.ctx == nil || d.ctx.Store == nil {
 		return 0, fmt.Errorf("rule store unavailable")
 	}
-	id, err := d.ctx.Store.AddDNSRule(rtype, action, value, &detail)
+	id, err := d.ctx.Store.AddDNSRule(rtype, action, value, &detail, meta)
 	if err != nil {
 		return 0, err
 	}
@@ -1543,6 +1543,8 @@ func (d *DNSShield) RulesStatus() []map[string]any {
 		row := map[string]any{
 			"id": r.ID, "ts": r.Ts, "type": r.Type, "action": r.Action,
 			"value": r.Value, "detail": r.Detail, "domains": d.ruleCounts[r.ID],
+			"expires_at": r.ExpiresAt, "source": r.Source,
+			"reason": r.Reason, "alert_id": r.AlertID,
 		}
 		if e := d.ruleErr[r.ID]; e != "" {
 			row["error"] = e
@@ -1714,7 +1716,7 @@ const customListName = "custom"
 // entry would be a silent no-op and the user should carve the exception out
 // of the allow rule instead.
 func (d *DNSShield) BlockDomain(domain string) error {
-	_, err := d.AddRule("domain", "block", domain)
+	_, err := d.AddRule("domain", "block", domain, RuleMeta{})
 	return err
 }
 

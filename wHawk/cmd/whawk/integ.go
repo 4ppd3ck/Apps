@@ -66,6 +66,15 @@ func AnyInt(v any) int {
 	return 0
 }
 
+type MonitorAnomaly struct {
+	Kind     string  `json:"kind"`
+	Severity string  `json:"severity"`
+	App      string  `json:"app"`
+	Target   string  `json:"target"`
+	Detail   string  `json:"detail"`
+	Metric   float64 `json:"metric"`
+}
+
 // Monitor wraps a polling client against the AppScope Monitor HTTP API.
 type Monitor struct {
 	baseURL string
@@ -78,6 +87,8 @@ type Monitor struct {
 	platform  string
 	events    []MonitorEvent // ring of recent events (last ~15 min)
 	conns     []MonitorConn
+	extOutBps map[string]float64
+	anomalies []MonitorAnomaly
 	lastSince float64
 }
 
@@ -147,6 +158,42 @@ func (m *Monitor) Poll() {
 		}
 	}
 	m.events = keep
+
+	// scoped external outbound byte rates (/api/traffic) for upload-spike correlation
+	var tr struct {
+		ByScope map[string]map[string]struct {
+			OutBps float64 `json:"out_bps"`
+		} `json:"app_rates_by_scope"`
+	}
+	if err := m.get("/api/traffic", &tr); err == nil {
+		ext := map[string]float64{}
+		for app, r := range tr.ByScope["external"] {
+			if r.OutBps > 0 {
+				ext[app] = r.OutBps
+			}
+		}
+		m.extOutBps = ext
+	}
+
+	// network/DNS anomalies (/api/anomalies)
+	var an struct {
+		Anomalies []MonitorAnomaly `json:"anomalies"`
+	}
+	if err := m.get("/api/anomalies", &an); err == nil {
+		m.anomalies = an.Anomalies
+	}
+}
+
+// TrafficAndAnomalies returns copies of wTower's external outbound byte rates
+// per app and any reported network/DNS anomalies.
+func (m *Monitor) TrafficAndAnomalies() (map[string]float64, []MonitorAnomaly) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rates := make(map[string]float64, len(m.extOutBps))
+	for k, v := range m.extOutBps {
+		rates[k] = v
+	}
+	return rates, append([]MonitorAnomaly(nil), m.anomalies...)
 }
 
 // Snapshot returns copies of the event ring and connection table: Poll
@@ -180,10 +227,12 @@ func (m *Monitor) Summary() map[string]any {
 // never touches the firewall itself. Loopback only by construction: the
 // monitor URL is a local peer address.
 func (m *Monitor) BlockIP(ip string) (map[string]any, error) {
-	payload, _ := json.Marshal(map[string]string{
-		"action": "add", "type": "ip", "ip": ip,
-	})
-	resp, err := m.hc.Post(m.baseURL+"/api/blocks", "application/json",
+	return m.BlockIPWithMeta(ip, "", "", "")
+}
+
+func (m *Monitor) postJSON(path string, body any) (map[string]any, error) {
+	payload, _ := json.Marshal(body)
+	resp, err := m.hc.Post(m.baseURL+path, "application/json",
 		strings.NewReader(string(payload)))
 	if err != nil {
 		return nil, err
@@ -195,13 +244,59 @@ func (m *Monitor) BlockIP(ip string) (map[string]any, error) {
 	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("monitor /api/blocks -> %d (unparseable reply)", resp.StatusCode)
+		return nil, fmt.Errorf("monitor %s -> %d (unparseable reply)", path, resp.StatusCode)
 	}
 	if resp.StatusCode != 200 {
 		if msg, ok := out["error"].(string); ok && msg != "" {
 			return out, fmt.Errorf("%s", msg)
 		}
-		return out, fmt.Errorf("monitor /api/blocks -> %d", resp.StatusCode)
+		return out, fmt.Errorf("monitor %s -> %d", path, resp.StatusCode)
 	}
 	return out, nil
+}
+
+// BlockIPWithMeta queues an IP block in wTower with optional TTL and alert provenance.
+func (m *Monitor) BlockIPWithMeta(ip, ttl, reason, alertID string) (map[string]any, error) {
+	body := map[string]any{"ip": ip, "source": "whawk"}
+	if ttl != "" {
+		body["ttl"] = ttl
+	}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	if alertID != "" {
+		body["alert_id"] = alertID
+	}
+	return m.postJSON("/api/wtower/block", body)
+}
+
+// BlockDomainWithMeta adds a temporary or permanent domain block in wTower's DNS shield.
+func (m *Monitor) BlockDomainWithMeta(domain, ttl, reason, alertID string) (map[string]any, error) {
+	body := map[string]any{
+		"action":      "add_rule",
+		"type":        "domain",
+		"rule_action": "block",
+		"value":       domain,
+		"source":      "whawk",
+	}
+	if ttl != "" {
+		body["ttl"] = ttl
+	}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	if alertID != "" {
+		body["alert_id"] = alertID
+	}
+	return m.postJSON("/api/dns", body)
+}
+
+// UnblockIPRule removes a firewall block rule from wTower by rule ID.
+func (m *Monitor) UnblockIPRule(ruleID int64) (map[string]any, error) {
+	return m.postJSON("/api/blocks", map[string]any{"action": "remove", "id": ruleID})
+}
+
+// UnblockDNSRule removes a DNS shield rule from wTower by rule ID.
+func (m *Monitor) UnblockDNSRule(ruleID int64) (map[string]any, error) {
+	return m.postJSON("/api/dns", map[string]any{"action": "remove_rule", "id": ruleID})
 }

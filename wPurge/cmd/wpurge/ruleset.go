@@ -485,15 +485,23 @@ func (s *server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 		"disabledExtras":      disabledExtrasList(),
 		"extraRules":          extras,
 		"customFolders":       customFoldersList(),
+		"logRetentionDays":     logRetentionDays(),
+		"logCount":             s.opLogCount(),
+		"journalRetentionDays": journalRetentionDays(),
+		"journalCount":         s.journalCount(),
 	})
 }
 
-// handleSettingsSet accepts either field independently: downloadsMinAgeDays
-// (1–3650) and/or disabledExtras (the full list of unchecked extra ids).
+// handleSettingsSet accepts any of: downloadsMinAgeDays (1–3650),
+// disabledExtras (the full list of unchecked extra ids), logRetentionDays
+// (0–3650, 0 = never auto-delete by age), and/or journalRetentionDays
+// (0–3650, 0 = never auto-delete by age).
 func (s *server) handleSettingsSet(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		DownloadsMinAgeDays *int      `json:"downloadsMinAgeDays,omitempty"`
-		DisabledExtras      *[]string `json:"disabledExtras,omitempty"`
+		DownloadsMinAgeDays  *int      `json:"downloadsMinAgeDays,omitempty"`
+		DisabledExtras       *[]string `json:"disabledExtras,omitempty"`
+		LogRetentionDays     *int      `json:"logRetentionDays,omitempty"`
+		JournalRetentionDays *int      `json:"journalRetentionDays,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "bad request body")
@@ -509,6 +517,24 @@ func (s *server) handleSettingsSet(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DisabledExtras != nil {
 		setDisabledExtras(*req.DisabledExtras)
+	}
+	if req.LogRetentionDays != nil {
+		days := *req.LogRetentionDays
+		if days < 0 || days > logRetentionMax {
+			fail(w, http.StatusBadRequest, "logRetentionDays must be between 0 and 3650")
+			return
+		}
+		setLogRetentionDays(days)
+		s.pruneOpLogs()
+	}
+	if req.JournalRetentionDays != nil {
+		days := *req.JournalRetentionDays
+		if days < 0 || days > journalRetentionMax {
+			fail(w, http.StatusBadRequest, "journalRetentionDays must be between 0 and 3650")
+			return
+		}
+		setJournalRetentionDays(days)
+		s.pruneJournal()
 	}
 	s.handleSettingsGet(w, r)
 }

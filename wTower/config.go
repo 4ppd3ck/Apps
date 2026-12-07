@@ -17,6 +17,7 @@ const Version = "1.0.1"
 var defaultPoll = map[string]any{
 	"privacy": 2.0, "network": 3.0, "files": 2.0, "android": 12.0,
 	"devices": 5.0, "logins": 5.0, "appfocus": 2.0, "battery": 10.0,
+	"energy": 60.0,
 }
 
 // DefaultCollectors mirrors the DEFAULTS["collectors"] section.
@@ -25,7 +26,8 @@ var defaultPoll = map[string]any{
 // toggle lives there.)
 var DefaultCollectors = map[string]any{
 	"privacy": true, "files": true, "network": true, "devices": true,
-	"logins": true, "appfocus": true, "battery": true, "android": "auto",
+	"logins": true, "appfocus": true, "battery": true, "energy": true,
+	"android": "auto",
 }
 
 func platformDefaultDirs() []string {

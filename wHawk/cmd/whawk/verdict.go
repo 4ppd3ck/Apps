@@ -74,6 +74,8 @@ func plainFor(f Finding) string {
 		return "An app that can read private data is talking to the internet right now — the combination worth watching."
 	case "file_exfil":
 		return "An app has a sensitive file open (passwords, cookies…) while connected to the internet."
+	case "watched_path":
+		return "An application touched a file or folder you asked to be told about."
 	}
 	switch f.Check {
 	case "network":

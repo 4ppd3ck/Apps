@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -312,6 +313,41 @@ func doPost(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 		postRetention(ctx, w, r)
 	case "/api/blocks":
 		postBlocks(ctx, w, r)
+	case "/api/lan/devices":
+		body, ok := readBody(r)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "bad JSON body"})
+			return
+		}
+		handleLANDevicesPost(ctx, body, w)
+	case "/api/profiles":
+		body, ok := readBody(r)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "bad JSON body"})
+			return
+		}
+		handleProfileAction(ctx, StrOf(body["action"]), body, w)
+	case "/api/profiles/activate":
+		body, ok := readBody(r)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "bad JSON body"})
+			return
+		}
+		handleProfileAction(ctx, "activate", body, w)
+	case "/api/profiles/save":
+		body, ok := readBody(r)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "bad JSON body"})
+			return
+		}
+		handleProfileAction(ctx, "save", body, w)
+	case "/api/profiles/delete":
+		body, ok := readBody(r)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "bad JSON body"})
+			return
+		}
+		handleProfileAction(ctx, "delete", body, w)
 	case "/api/dns":
 		postDNS(ctx, w, r)
 	case "/api/block/grant":
@@ -323,7 +359,9 @@ func doPost(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 		// a loopback relay onto this one): the enforcement pipeline —
 		// validation, guardrails, Grant flow, blocks store, firewall —
 		// stayed in wTower when the watchdog split back out. The body is
-		// the /api/blocks add shape narrowed to a single public IP.
+		// the /api/blocks add shape narrowed to a single public IP, plus
+		// the temporary-rule fields (ttl / ttl_seconds / expires_at,
+		// reason, alert_id); source defaults to "whawk".
 		if ctx.Enforcer == nil {
 			writeJSON(w, 500, map[string]any{"error": "enforcer unavailable"})
 			return
@@ -333,9 +371,17 @@ func doPost(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "invalid body"})
 			return
 		}
-		blockAdd(ctx, ctx.Enforcer, map[string]any{
+		forwarded := map[string]any{
 			"action": "add", "type": "ip", "ip": body["ip"],
-		}, w)
+			"source": "whawk",
+		}
+		for _, k := range []string{"ttl", "ttl_seconds", "expires_at",
+			"reason", "alert_id", "source"} {
+			if v, present := body[k]; present && v != nil {
+				forwarded[k] = v
+			}
+		}
+		blockAdd(ctx, ctx.Enforcer, forwarded, w)
 	default:
 		writeJSON(w, 404, map[string]any{"error": "not found"})
 	}
@@ -638,11 +684,13 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 			return nil, 500, err
 		}
 		return map[string]any{
-			"app_rates":       snap["app_rates"],
-			"ifaces":          snap["ifaces"],
-			"app_connections": snap["app_connections"],
-			"history":         history,
-			"totals":          totals,
+			"app_rates":                snap["app_rates"],
+			"app_rates_by_scope":       snap["app_rates_by_scope"],
+			"ifaces":                   snap["ifaces"],
+			"app_connections":          snap["app_connections"],
+			"app_connections_by_scope": snap["app_connections_by_scope"],
+			"history":                  history,
+			"totals":                   totals,
 		}, 200, nil
 	case "/api/battery":
 		info := ctx.Battery()
@@ -658,6 +706,25 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 			return nil, 500, err
 		}
 		return doc, 200, nil
+	case "/api/profiles":
+		active, profiles, err := ListProfiles(ctx)
+		if err != nil {
+			return nil, 500, err
+		}
+		return map[string]any{"active": active, "profiles": profiles}, 200, nil
+	case "/api/lan/devices":
+		devs, err := ListLANDevices(ctx)
+		if err != nil {
+			return nil, 500, err
+		}
+		noteNew, _ := ctx.Store.GetMeta("lan_note_new_devices")
+		return map[string]any{
+			"devices":          devs,
+			"note_new_devices": noteNew == "1",
+			"mac_hidden":       lanMACHidden(),
+		}, 200, nil
+	case "/api/anomalies":
+		return buildAnomaliesResponse(ctx), 200, nil
 	case "/api/blocks":
 		mode, reason := "", "enforcer unavailable"
 		if ctx.Enforcer != nil {
@@ -755,6 +822,33 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 		if err != nil {
 			return nil, 400, err
 		}
+		metric := qsValue(qs, "metric", "connections")
+		if metric == "domains" {
+			days, ok := ToInt(qsValue(qs, "days", "14"))
+			if !ok || days <= 0 {
+				return nil, 400, fmt.Errorf("invalid days")
+			}
+			if days > 90 {
+				days = 90
+			}
+			now := Now()
+			untilDay := LocalDay(now)
+			sinceDay := LocalDay(now - float64(days-1)*86400)
+			buckets, err := ctx.Store.DomainTrafficByDay(sinceDay, untilDay)
+			if err != nil {
+				return nil, 500, err
+			}
+			dayCols := make([]string, 0, days)
+			for i := days - 1; i >= 0; i-- {
+				dayCols = append(dayCols, LocalDay(now-float64(i)*86400))
+			}
+			return map[string]any{
+				"metric":  metric,
+				"days":    days,
+				"columns": dayCols,
+				"buckets": buckets,
+			}, 200, nil
+		}
 		hours, ok := ToInt(qsValue(qs, "hours", "24"))
 		if !ok || hours <= 0 {
 			return nil, 400, fmt.Errorf("invalid hours")
@@ -762,11 +856,68 @@ func apiGet(ctx *Ctx, path string, r *http.Request) (any, int, error) {
 		if hours > 168 {
 			hours = 168
 		}
-		buckets, err := ctx.Store.ActivityByHour(Now() - float64(hours)*3600)
-		if err != nil {
-			return nil, 500, err
+		since := Now() - float64(hours)*3600
+		sinceBucket := int64(since / 3600)
+		switch metric {
+		case "connections":
+			scope := qsValue(qs, "scope", "external")
+			switch scope {
+			case "external", "lan", "loopback", "internal", "all", "":
+			default:
+				return nil, 400, fmt.Errorf("invalid scope")
+			}
+			buckets, err := ctx.Store.ActivityByHour(since, scope)
+			if err != nil {
+				return nil, 500, err
+			}
+			return map[string]any{"metric": metric, "hours": hours, "scope": scope, "buckets": buckets}, 200, nil
+		case "bytes":
+			scope := qsValue(qs, "scope", "external")
+			switch scope {
+			case "external", "lan", "loopback", "internal", "all", "":
+			default:
+				return nil, 400, fmt.Errorf("invalid scope")
+			}
+			buckets, err := ctx.Store.TrafficByHour(sinceBucket, scope)
+			if err != nil {
+				return nil, 500, err
+			}
+			return map[string]any{"metric": metric, "hours": hours, "scope": scope, "buckets": buckets}, 200, nil
+		case "energy":
+			buckets, err := ctx.Store.AppEnergyByHour(sinceBucket)
+			if err != nil {
+				return nil, 500, err
+			}
+			return map[string]any{"metric": metric, "hours": hours, "buckets": buckets}, 200, nil
+		case "events":
+			cat := qsValue(qs, "category", "privacy")
+			switch cat {
+			case "privacy", "file", "system", "network", "devices", "logins", "all", "":
+			default:
+				return nil, 400, fmt.Errorf("invalid category")
+			}
+			buckets, err := ctx.Store.EventsByHour(since, cat)
+			if err != nil {
+				return nil, 500, err
+			}
+			return map[string]any{"metric": metric, "hours": hours, "category": cat, "buckets": buckets}, 200, nil
+		default:
+			return nil, 400, fmt.Errorf("invalid metric")
 		}
-		return map[string]any{"hours": hours, "buckets": buckets}, 200, nil
+	case "/api/energy":
+		qs, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return nil, 400, err
+		}
+		hours, ok := ToInt(qsValue(qs, "hours", "24"))
+		if !ok || hours <= 0 {
+			return nil, 400, fmt.Errorf("invalid hours")
+		}
+		if hours > 168 {
+			hours = 168
+		}
+		heatApp := strings.TrimSpace(qsValue(qs, "heat_app", ""))
+		return buildEnergyResponse(ctx, float64(hours), heatApp), 200, nil
 	case "/api/visits":
 		qs, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -991,8 +1142,10 @@ func postDataDelete(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"error": err.Error()})
 			return
 		}
-		// the usage rollup is stored data too — a full purge takes it with the rest
+		// the usage rollup and energy history are stored data too — a full
+		// purge takes them with the rest
 		_ = ctx.Store.DeleteUsageDailyAll()
+		_ = ctx.Store.DeleteEnergyAll()
 		writeJSON(w, 200, map[string]any{"ok": true, "deleted": deleted,
 			"scope": "all"})
 		return
@@ -1007,8 +1160,15 @@ func postDataDelete(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "hours must be > 0"})
 		return
 	}
-	deleted, err := ctx.Store.DeleteBefore(Now() - hours*3600)
+	cutoff := Now() - hours*3600
+	deleted, err := ctx.Store.DeleteBefore(cutoff)
 	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	// the energy buckets have no per-row timestamp the event purge sees, so
+	// the scoped purge drops them by hour here
+	if err := ctx.Store.DeleteEnergyBucketsBefore(cutoff); err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1019,6 +1179,135 @@ func postDataDelete(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 func formatFloat(f float64) string {
 	s := strconv.FormatFloat(f, 'g', -1, 64)
 	return s
+}
+
+// round1 rounds to one decimal (the energy payload's display precision; the
+// collectors package has its own copy for the same purpose).
+func round1(f float64) float64 { return math.Round(f*10) / 10 }
+
+// buildEnergyResponse assembles the energy panel's payload for a window of
+// `hours`: the battery timeline, ranked per-app energy, the weekday×hour
+// heatmap, and the drain attribution.
+//
+// Drain attribution: the measured battery drop is split across apps by their
+// share of the summed power over the *discharging* portion of the window —
+// the battery only drains while on battery, so charging/AC spans contribute
+// no attribution. The estimate is honest about its limits: per-app share is
+// relative (this app vs the others right now), not an absolute mW reading,
+// unless the collector runs the powermetrics/RAPL leg.
+func buildEnergyResponse(ctx *Ctx, hours float64, heatApp string) map[string]any {
+	since := Now() - hours*3600
+	sinceBucket := int64(since / 3600)
+	timeline, err := ctx.Store.EnergyTimeline(since)
+	if err != nil {
+		timeline = nil
+	}
+	apps, err := ctx.Store.AppEnergy(sinceBucket)
+	if err != nil {
+		apps = nil
+	}
+	heatmap, err := ctx.Store.EnergyByHourForApp(sinceBucket, heatApp)
+	if err != nil {
+		heatmap = nil
+	}
+	if timeline == nil {
+		timeline = []EnergyPoint{}
+	}
+	if apps == nil {
+		apps = []EnergyAppRow{}
+	}
+	if heatmap == nil {
+		heatmap = []EnergyHourBucket{}
+	}
+
+	// drain rate over the discharging spans: %/h, from consecutive samples
+	// that are both discharging and not too far apart (a sleep gap or a
+	// collector restart would otherwise read as a giant instantaneous drop)
+	var (
+		dropSum, spanSum float64
+		steepSpans       []map[string]any
+	)
+	const maxGap = 900.0 // seconds: wider gaps break the span
+	for i := 1; i < len(timeline); i++ {
+		a, b := timeline[i-1], timeline[i]
+		if a.Percent == nil || b.Percent == nil ||
+			a.State != "discharging" || b.State != "discharging" {
+			continue
+		}
+		gap := b.Ts - a.Ts
+		if gap <= 0 || gap > maxGap {
+			continue
+		}
+		drop := *a.Percent - *b.Percent // positive while draining
+		if drop <= 0 {
+			continue
+		}
+		rate := drop / (gap / 3600)
+		dropSum += drop
+		spanSum += gap
+		if rate >= 10 && len(steepSpans) < 8 {
+			steepSpans = append(steepSpans, map[string]any{
+				"ts": a.Ts, "end": b.Ts, "rate": round1(rate),
+				"from": *a.Percent, "to": *b.Percent,
+			})
+		}
+	}
+	drainRate := 0.0
+	if spanSum > 0 {
+		drainRate = dropSum / (spanSum / 3600)
+	}
+	// per-app estimated battery %: share of the window's measured drop
+	totalPower := 0.0
+	for _, row := range apps {
+		totalPower += row.Power
+	}
+	type appOut struct {
+		EnergyAppRow
+		Share    float64  `json:"share"`
+		DrainPct *float64 `json:"drain_pct"`
+	}
+	rowsOut := make([]appOut, 0, len(apps))
+	for i := range apps {
+		row := appOut{EnergyAppRow: apps[i]}
+		if totalPower > 0 {
+			row.Share = round1(apps[i].Power / totalPower * 100)
+		}
+		if dropSum > 0 && totalPower > 0 {
+			v := round1(apps[i].Power / totalPower * dropSum)
+			row.DrainPct = &v
+		}
+		if i >= 30 {
+			break
+		}
+		rowsOut = append(rowsOut, row)
+	}
+	batt := ctx.Battery()
+	hasBattery := false
+	batteryNow := map[string]any{}
+	if batt != nil {
+		if _, ok := batt["percent"]; ok {
+			hasBattery = true
+			batteryNow = map[string]any{
+				"percent": batt["percent"],
+				"state":   batt["state"],
+			}
+		}
+	}
+	stat := ctx.EnergyStatus()
+	out := map[string]any{
+		"hours":       hours,
+		"available":   len(timeline) > 0 || len(apps) > 0,
+		"has_battery": hasBattery,
+		"battery_now": batteryNow,
+		"timeline":    timeline,
+		"apps":        rowsOut,
+		"heatmap":     heatmap,
+		"drain_rate":  round1(drainRate),
+		"steep_spans": steepSpans,
+		"method":      stat["method"],
+		"elevated":    stat["elevated"],
+	}
+	return out
 }
 
 // postRetention sets the automatic purge window (config retention_days).
@@ -1234,6 +1523,15 @@ func blockAdd(ctx *Ctx, enf *Enforcer, body map[string]any, w http.ResponseWrite
 		return
 	}
 
+	// temporary-rule fields (ttl / ttl_seconds / expires_at, source, reason,
+	// alert_id) — validated up front so a bad TTL 400s before any store or
+	// firewall side effect
+	meta, err := resolveRuleMeta(body)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+
 	var rule *Block
 	switch rtype {
 	case "ip":
@@ -1368,13 +1666,21 @@ func blockAdd(ctx *Ctx, enf *Enforcer, body map[string]any, w http.ResponseWrite
 		return
 	}
 	appPath := rule.AppPath
-	bid, err := ctx.Store.AddBlock(rule.Type, action, rule.Value, appPath, nil)
+	bid, err := ctx.Store.AddBlock(rule.Type, action, rule.Value, appPath, nil, meta)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
 	rule.ID = bid
 	rule.Action = action
+	rule.ExpiresAt = meta.ExpiresAt
+	rule.Source = meta.Source
+	if meta.Reason != "" {
+		rule.Reason = &meta.Reason
+	}
+	if meta.AlertID != "" {
+		rule.AlertID = &meta.AlertID
+	}
 	status, detail := enf.Apply(rule)
 	ctx.Store.UpdateBlockStatus(bid, status, detail)
 	if rule.Type == "country" {
@@ -1383,8 +1689,12 @@ func blockAdd(ctx *Ctx, enf *Enforcer, body map[string]any, w http.ResponseWrite
 		// (both actions read the same cache — blocks and allows alike)
 		go ctx.Country.EnsureBackground(rule.Value)
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "id": bid, "status": status,
-		"detail": detail})
+	resp := map[string]any{"ok": true, "id": bid, "status": status, "detail": detail}
+	if meta.ExpiresAt > 0 {
+		resp["expires_at"] = meta.ExpiresAt
+	}
+	resp["source"] = meta.Source
+	writeJSON(w, 200, resp)
 }
 
 func allDigits(s string) bool {
@@ -1517,13 +1827,23 @@ func postDNS(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 	case "add_rule":
 		// rule_action, not action: the body's top-level action is the API
 		// verb (same convention as the firewall's block/allow shorthand)
-		id, err := shield.AddRule(StrOf(data["type"]), StrOf(data["rule_action"]),
-			StrOf(data["value"]))
+		meta, err := resolveRuleMeta(data)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "id": id})
+		id, err := shield.AddRule(StrOf(data["type"]), StrOf(data["rule_action"]),
+			StrOf(data["value"]), meta)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		resp := map[string]any{"ok": true, "id": id}
+		if meta.ExpiresAt > 0 {
+			resp["expires_at"] = meta.ExpiresAt
+		}
+		resp["source"] = meta.Source
+		writeJSON(w, 200, resp)
 	case "remove_rule":
 		id, err := strconv.ParseInt(strings.TrimSpace(StrOf(data["id"])), 10, 64)
 		if err != nil || id <= 0 {

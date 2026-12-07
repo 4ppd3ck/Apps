@@ -30,7 +30,7 @@ func main() {
 		port     = flag.Int("port", 8899, "port to serve on")
 		dataFl   = flag.String("data", "", "data directory (default APPDECK_DATA or ./data)")
 		wtowerFl = flag.String("wtower", "", "wTower base URL (default MONITOR_URL env, then rules)")
-		wgridFl  = flag.String("wgrid", "", "wGrid base URL (default IPOLICE_URL env, then rules)")
+		wgridFl  = flag.String("wgrid", "", "wGrid base URL (default WGRID_URL env, then rules)")
 		once     = flag.Bool("once", false, "run one full scan, print findings, exit")
 		_        = flag.Bool("debug", false, "verbose logging (reserved)")
 	)

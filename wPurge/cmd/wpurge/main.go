@@ -293,6 +293,8 @@ func serve(args []string) error {
 	seedMimeTypes()
 
 	srv := &server{root: root}
+	srv.pruneOpLogs()
+	srv.pruneJournal()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/info", srv.handleInfo)
 	mux.HandleFunc("POST /api/scan", srv.handleScan)
@@ -308,6 +310,7 @@ func serve(args []string) error {
 	mux.HandleFunc("POST /api/apps/uninstall", srv.handleAppsUninstallBatch)
 	mux.HandleFunc("GET /api/startup", srv.handleStartup)
 	mux.HandleFunc("POST /api/startup/toggle", srv.handleStartupToggle)
+	mux.HandleFunc("POST /api/startup/delete", srv.handleStartupDelete)
 	mux.HandleFunc("GET /api/traces", srv.handleTraces)
 	mux.HandleFunc("POST /api/traces/delete", srv.handleTracesDelete)
 	mux.HandleFunc("POST /api/reveal", srv.handleReveal)
@@ -318,6 +321,8 @@ func serve(args []string) error {
 	mux.HandleFunc("POST /api/guardrails", srv.handleGuardrailsSet)
 	mux.HandleFunc("GET /api/settings", srv.handleSettingsGet)
 	mux.HandleFunc("POST /api/settings", srv.handleSettingsSet)
+	mux.HandleFunc("DELETE /api/logs", srv.handleLogsClear)
+	mux.HandleFunc("DELETE /api/journal", srv.handleJournalClear)
 	mux.HandleFunc("GET /api/rules/user", srv.handleUserRulesGet)
 	mux.HandleFunc("PUT /api/rules/user", srv.handleUserRulesPut)
 	mux.HandleFunc("DELETE /api/rules/user", srv.handleUserRulesDelete)
@@ -1610,7 +1615,7 @@ func (s *server) cleanRules(ids []string, confirm bool) (map[string]any, error) 
 						continue
 					}
 					if rule.Action == "delete" {
-						if err := os.Remove(f); err != nil {
+						if err := forceRemove(f); err != nil {
 							log.addf("FAILED delete %s — %v", f, err)
 							failures = append(failures, map[string]string{"rule": rule.ID, "path": f, "error": err.Error()})
 							ruleFailures++
@@ -1866,13 +1871,40 @@ func (s *server) saveOpLog(kind string, steps []StepLog, summary string) string 
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o644); err != nil {
 		return ""
 	}
-	// prune oldest beyond keepOpLogs (names sort chronologically by prefix)
-	entries, _ := os.ReadDir(dir)
+	s.pruneOpLogs()
+	return filepath.Join("logs", name)
+}
+
+func (s *server) logsDir() string {
+	return filepath.Join(s.root, "logs")
+}
+
+// pruneOpLogs deletes operation logs older than logRetentionDays() (when > 0)
+// and caps the remaining files at keepOpLogs.
+func (s *server) pruneOpLogs() {
+	dir := s.logsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	retention := logRetentionDays()
+	var cutoff time.Time
+	if retention > 0 {
+		cutoff = time.Now().Add(-time.Duration(retention) * 24 * time.Hour)
+	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
+		if e.IsDir() {
+			continue
 		}
+		if retention > 0 {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				if os.Remove(filepath.Join(dir, e.Name())) == nil {
+					continue
+				}
+			}
+		}
+		names = append(names, e.Name())
 	}
 	sort.Strings(names)
 	for len(names) > keepOpLogs {
@@ -1881,7 +1913,63 @@ func (s *server) saveOpLog(kind string, steps []StepLog, summary string) string 
 		}
 		names = names[1:]
 	}
-	return filepath.Join("logs", name)
+}
+
+func (s *server) opLogCount() int {
+	entries, err := os.ReadDir(s.logsDir())
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *server) handleLogsClear(w http.ResponseWriter, r *http.Request) {
+	dir := s.logsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": 0})
+			return
+		}
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	deleted := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err == nil {
+			deleted++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+// forceRemove removes path, retrying once after adding owner write permission
+// to the target and its parent directory when the OS refuses with permission
+// denied (e.g. Go module cache 0555 directories or read-only files on Windows).
+func forceRemove(path string) error {
+	err := os.Remove(path)
+	if err == nil || !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink == 0 {
+		if info.Mode()&0o200 == 0 {
+			_ = os.Chmod(path, info.Mode()|0o200)
+		}
+	}
+	parent := filepath.Dir(path)
+	if pinfo, perr := os.Stat(parent); perr == nil && pinfo.Mode()&0o200 == 0 {
+		_ = os.Chmod(parent, pinfo.Mode()|0o200)
+	}
+	return os.Remove(path)
 }
 
 // removeTreeIfEmpty deletes root and its directory tree bottom-up, but
@@ -1902,7 +1990,7 @@ func removeTreeIfEmpty(root string) bool {
 			return false
 		}
 	}
-	return os.Remove(root) == nil
+	return forceRemove(root) == nil
 }
 
 func runCommand(command string) (string, error) {
@@ -1976,6 +2064,14 @@ func (s *server) saveJournal(entry JournalEntry) {
 	if !replaced {
 		entries = append(entries, entry)
 	}
+	if retention := journalRetentionDays(); retention > 0 {
+		cutoff := time.Now().Add(-time.Duration(retention) * 24 * time.Hour)
+		var fallback time.Time
+		if info, err := os.Stat(s.journalPath()); err == nil {
+			fallback = info.ModTime()
+		}
+		entries, _ = filterJournalByCutoff(entries, cutoff, fallback)
+	}
 	data, err := json.MarshalIndent(entries, "", " ")
 	if err != nil {
 		return
@@ -2010,6 +2106,85 @@ func (s *server) readJournal() []JournalEntry {
 	s.journalCache = entries
 	s.journalLoaded = true
 	return entries
+}
+
+func (s *server) journalCount() int {
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	return len(s.readJournal())
+}
+
+// journalEntryTime extracts the entry's timestamp from At (RFC3339), falling
+// back to the nanosecond timestamp in ID ("e<unixNano>") and finally fallback
+// (typically journal.json's ModTime) for legacy entries missing dates.
+func journalEntryTime(e JournalEntry, fallback time.Time) time.Time {
+	if e.At != "" {
+		if t, err := time.Parse(time.RFC3339Nano, e.At); err == nil {
+			return t
+		}
+	}
+	if strings.HasPrefix(e.ID, "e") && len(e.ID) > 1 {
+		if ns, err := strconv.ParseInt(e.ID[1:], 10, 64); err == nil && ns > 0 {
+			return time.Unix(0, ns)
+		}
+	}
+	return fallback
+}
+
+func filterJournalByCutoff(entries []JournalEntry, cutoff, fallback time.Time) ([]JournalEntry, bool) {
+	kept := make([]JournalEntry, 0, len(entries))
+	pruned := false
+	for _, e := range entries {
+		t := journalEntryTime(e, fallback)
+		if !t.IsZero() && t.Before(cutoff) {
+			pruned = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, pruned
+}
+
+// pruneJournal removes entries older than journalRetentionDays() (when > 0)
+// and persists the pruned list back to ~/.wpurge/journal.json.
+func (s *server) pruneJournal() {
+	retention := journalRetentionDays()
+	if retention <= 0 {
+		return
+	}
+	cutoff := time.Now().Add(-time.Duration(retention) * 24 * time.Hour)
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	entries := s.readJournal()
+	if len(entries) == 0 {
+		return
+	}
+	var fallback time.Time
+	if info, err := os.Stat(s.journalPath()); err == nil {
+		fallback = info.ModTime()
+	}
+	kept, pruned := filterJournalByCutoff(entries, cutoff, fallback)
+	if !pruned {
+		return
+	}
+	if err := writeJSONFile(s.journalPath(), kept, 0o600); err != nil {
+		return
+	}
+	s.journalCache = kept
+	s.journalLoaded = true
+}
+
+func (s *server) handleJournalClear(w http.ResponseWriter, r *http.Request) {
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	count := len(s.readJournal())
+	if err := os.Remove(s.journalPath()); err != nil && !os.IsNotExist(err) {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.journalCache = nil
+	s.journalLoaded = true
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": count})
 }
 
 // handleJournal serves the journal for the 🧾 tab. The per-item lists are
@@ -2069,7 +2244,15 @@ func (s *server) handleRestore(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			_ = os.MkdirAll(filepath.Dir(item.Path), 0o755)
-			if err := movePath(filepath.Join(trashFilesDir(), item.Trash), item.Path); err != nil {
+			src := filepath.Join(trashFilesDir(), item.Trash)
+			err := movePath(src, item.Path)
+			if err != nil && adminRestorable(item.Path) {
+				// a system-wide startup file left /Library behind the
+				// administrator prompt (handleStartupDelete): going back
+				// needs the same prompt
+				err = adminRestoreStartup(src, item.Path)
+			}
+			if err != nil {
 				failed++
 				continue
 			}

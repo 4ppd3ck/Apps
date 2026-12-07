@@ -34,6 +34,7 @@ type NetworkMacOS struct {
 	prevIface      map[string][2]int64
 	prevLocalIface map[string][2]int64 // lo* counters, the local chart series
 	byteTicks      int
+	byteWarmup     int // run the first two samples immediately (t=0s, t=3s) so scoped rates appear right away
 }
 
 type seenKeyDarwin struct {
@@ -90,11 +91,14 @@ func (c *NetworkMacOS) run() {
 			c.emitNewConns(conns, interval)
 			rates, ifaces, tin, tout, lin, lout := c.traffic(t0)
 			c.Ctx.Net.UpdateTraffic(rates, ifaces, tin, tout, lin, lout)
-			// per-connection byte counters refresh on a slower cadence: the
-			// counters are cumulative per socket, so sampling every 5th poll
-			// (~15s) keeps the extra nettop run cheap
+			// per-connection byte counters refresh on a slower cadence (~15s) to
+			// keep the extra nettop run cheap, except for the first two polls so
+			// scoped app rates populate within ~3s of startup
 			c.byteTicks++
-			if c.byteTicks >= 5 {
+			if c.byteWarmup < 2 || c.byteTicks >= 5 {
+				if c.byteWarmup < 2 {
+					c.byteWarmup++
+				}
 				c.byteTicks = 0
 				c.Ctx.Net.UpdateConnBytes(nettopConnBytes())
 				c.Ctx.Net.UpdateAppBytes(nettopProcessBytes())

@@ -2,14 +2,14 @@
   --bg: #0d1114; --panel: #151b1f; --panel-2: #1b2429; --line: #243036; --rowline: rgba(255,255,255,.05);
   --text: #e8eeec; --dim: #8fa3a3;
   --teal: #45d0be; --teal-soft: rgba(69, 208, 190, .09); --teal-ink: #06231f;
-  --amber: #e8b34b; --red: #e06c5f; --indigo: #8f8af7;
+  --amber: #e8b34b; --red: #e06c5f; --indigo: #8f8af7; --sky: #4da3e8; --green: #5cb96e;
   --shadow: 0 1px 2px rgba(0,0,0,.35), 0 10px 28px -18px rgba(0,0,0,.6);
 }
 [data-theme="light"] {
   --bg: #eef3f2; --panel: #ffffff; --panel-2: #f2f7f6; --line: #d4dedc; --rowline: rgba(0,0,0,.045);
   --text: #172322; --dim: #5c6f6e;
   --teal: #0b8f7f; --teal-soft: rgba(11, 143, 127, .08); --teal-ink: #eafaf7;
-  --amber: #96690f; --red: #c03d2c; --indigo: #5a56d6;
+  --amber: #96690f; --red: #c03d2c; --indigo: #5a56d6; --sky: #2f7cc0; --green: #3e8f52;
   --shadow: 0 1px 2px rgba(20,40,40,.08), 0 10px 24px -18px rgba(20,40,40,.25);
 }
 * { box-sizing: border-box; }
@@ -39,19 +39,22 @@ h1 { margin: 0; font-size: 22px; letter-spacing: .02em; }
 main { max-width: 1020px; margin: 0 auto; padding: 20px 24px 130px; }
 .error { background: #4a201b; border: 1px solid #7c352c; color: #ffd7d0; border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
 [data-theme="light"] .error { background: #fbe6e2; border-color: #e3a89e; color: #6e1d12; }
-/* ---- buildup summary panel: reclaimable composition bar on top
-   (segmented by verdict), reclaimable hero line, then the two selectable
-   verdict buttons ---- */
+/* ---- buildup summary panel: composition bar on top (rebuilds /
+   re-downloads / review plus the disk's free space), reclaimable hero
+   line, then the two selectable verdict buttons ---- */
 .sumpanel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; }
 .diskbar { display: flex; height: 16px; border-radius: 99px; overflow: hidden; background: rgba(127,127,127,.14); }
 .diskbar span { display: block; min-width: 3px; }
-.seg-rebuild { background: var(--teal); }
+.seg-rebuild { background: var(--sky); }
 .seg-download { background: var(--indigo); }
 .seg-review { background: var(--amber); }
+/* free space: green — the room left, not a verdict; grey was invisible and
+   pink read as a fourth verdict */
+.seg-free { background: var(--green); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--dim); margin-top: 6px; }
 .legend .li { display: inline-flex; align-items: center; gap: 6px; }
 .legend .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
-.legend .dot.seg-rebuild { background: var(--teal); }
+.legend .dot.seg-rebuild { background: var(--sky); }
 .legend .dot.seg-download { background: var(--indigo); }
 .legend .dot.seg-review { background: var(--amber); }
 .sumhero { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
@@ -81,6 +84,7 @@ main { max-width: 1020px; margin: 0 auto; padding: 20px 24px 130px; }
 .btn.danger { background: var(--red); color: #fff; }
 .btn.danger:hover { filter: brightness(1.08); }
 .btn.small { padding: 5px 10px; font-size: 12px; }
+button[data-toggle] { min-width: 90px; text-align: center; }
 .muted { color: var(--dim); }
 .amber { color: var(--amber); }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 26px 0 10px; }

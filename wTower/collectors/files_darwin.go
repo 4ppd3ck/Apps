@@ -159,9 +159,15 @@ func (c *FilesMacOS) run() {
 	// The stream child must be reaped: sudo exits instantly when the
 	// passwordless grant disappears between probe and start ("sudo: a
 	// password is required" on stderr, which PopenStream discards), and an
-	// unwaited dead child lingers as a zombie for wHawk to flag. Wait
-	// always, then surface WHY the stream ended so "active" never lies.
-	waitErr := proc.Wait()
+	// unwaited dead child lingers as a zombie for wHawk to flag. reapProcs,
+	// never a bare Wait — Stop's kill group reaps the same registered Cmd
+	// (two concurrent Waits on one Cmd are a data race on os/exec
+	// internals) — then surface WHY the stream ended so "active" never
+	// lies. An empty result means Stop's reaper got there first.
+	var waitErr error
+	if errs := c.reapProcs(); len(errs) > 0 {
+		waitErr = errs[0]
+	}
 	if c.Stopped() {
 		return // deliberate stop — nothing to report
 	}

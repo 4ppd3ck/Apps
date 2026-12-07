@@ -5,7 +5,7 @@ const $ = (s) => document.querySelector(s);
 const SEVS = ["critical", "high", "medium", "low", "info"];
 let status = null;
 let alerts = [];
-let alertFilter = { sev: "", hideAcked: true, state: "", check: "" };
+let alertFilter = { sev: "", hideAcked: true, state: "", check: "", window: "", sort: "new" };
 let seenIds = new Set();
 let permissionData = null;
 let sensitiveData = null;
@@ -47,11 +47,58 @@ const timeOf = (ts) => {
     : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
+// Where this page's own server lives. Opened in AppDeck's tab the page is
+// served from /embed/<app>/ on the launcher's origin, where a bare "/api/x"
+// is the launcher's route first (its /api/permissions answered for ours, and
+// the Exclusions tab rendered nothing). Resolved against the document, the
+// same path stays on this app there and is "/api/x" everywhere else.
+const API_BASE = new URL(".", document.baseURI).href;
+const apiURL = (path) => API_BASE + String(path).replace(/^\//, "");
+
+// alert-filter preferences survive reloads and launcher restarts the way the
+// theme does. Only static choices (severity, silencing state, sort, time
+// window, hide-acked, app) are stored; the app/check dropdowns
+// re-validate their persisted values against the fetched alerts anyway.
+const ALERT_PREFS_KEY = "whawk.alertPrefs";
+function saveAlertPrefs() {
+  try {
+    localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify({
+      sev: alertFilter.sev, hideAcked: alertFilter.hideAcked, state: alertFilter.state,
+      check: alertFilter.check, window: alertFilter.window,
+      sort: alertFilter.sort, app: alertAppFilter,
+    }));
+  } catch { /* private mode: filters just don't persist */ }
+}
+function loadAlertPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || "{}");
+    for (const k of ["sev", "state", "check", "window", "sort", "app"]) {
+      if (typeof p[k] === "string") {
+        if (k === "app") alertAppFilter = p.app;
+        else alertFilter[k] = p[k];
+      }
+    }
+    if (typeof p.hideAcked === "boolean") alertFilter.hideAcked = p.hideAcked;
+  } catch { /* corrupt value: defaults stand */ }
+}
+
 async function api(path, opts) {
-  const r = await fetch(path, opts);
-  if (!r.ok) throw new Error(path + " -> " + r.status);
+  const r = await fetch(apiURL(path), opts);
+  if (!r.ok) {
+    // wHawk's own failures say why ("POST required", a path it refuses);
+    // anything else answering gives nothing usable
+    let why = "";
+    try { why = (await r.json())?.error || ""; } catch { /* not wHawk's answer */ }
+    throw new Error(path + " -> " + r.status + (why ? ": " + why : ""));
+  }
   return r.json();
 }
+
+// The App Access inventory and the Live Access rows — arrays from this
+// server. Anything else (an older server, another app's answer) counts as
+// "nothing known" instead of throwing mid-render.
+const permissionApps = () => (Array.isArray(permissionData?.apps) ? permissionData.apps : []);
+const sensitiveAccess = () => (Array.isArray(sensitiveData?.access) ? sensitiveData.access : []);
 
 // beeper -----------------------------------------------------------------
 let audioCtx = null;
@@ -83,6 +130,7 @@ function renderTiles() {
       const sev = t.dataset.sev;
       $("#sevFilter").value = ["critical", "high", "medium", "low"].includes(sev) ? sev : "";
       alertFilter.sev = $("#sevFilter").value;
+      saveAlertPrefs();
       renderAlerts();
     }));
 }
@@ -91,18 +139,50 @@ function renderStatus() {
   $("#platform").textContent = `${status.os}/${status.arch} · uptime ${Math.floor(status.uptime_s / 60)}m`;
   const mon = status.wtower || {};
   const m = $("#wtowerState");
-  m.textContent = `wTower: ${mon.up ? "connected" : "offline"}`;
-  m.className = "pill " + (mon.up ? "on" : "off");
+  m.textContent = mon.up ? "wTower ✓" : "wTower ✕";
+  m.className = "pill pill-link " + (mon.up ? "on" : "off");
+  m.title = mon.url ? `Open wTower (${mon.url})` : "wTower peer status";
+  m.onclick = () => { if (mon.url) window.open(mon.url, "_blank", "noopener"); };
+
   const intel = status.wgrid || {};
   const i = $("#wgridState");
   i.hidden = !intel.up;
-  i.textContent = `wGrid: ${intel.up ? `${intel.networks} nets` : "offline"}`;
-  i.className = "pill " + (intel.up ? "on" : "off");
-  const pw = status.power || {};
-  const slow = pw.factor > 1 ? ` (×${pw.factor} ${pw.mode === "lowpower" ? "low power mode" : "battery"})` : "";
-  $("#scanState").textContent = `scans every ${status.tick_s || "?"}s${slow}`;
+  const nets = intel.networks || 0;
+  const netsFmt = nets >= 1000 ? `${(nets / 1000).toFixed(1)}k` : String(nets);
+  i.textContent = intel.up ? `wGrid ${netsFmt}` : "wGrid ✕";
+  i.className = "pill pill-link " + (intel.up ? "on" : "off");
+  i.title = intel.url ? `Open wGrid (${intel.url}) · ${nets} networks` : "wGrid peer status";
+  i.onclick = () => { if (intel.url) window.open(intel.url, "_blank", "noopener"); };
+
+  const sel = $("#scanInterval");
+  if (sel && status.tick_seconds) {
+    const val = String(status.tick_seconds);
+    if (![...sel.options].some((o) => o.value === val)) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = `Scan ${val}s`;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+  }
+
+  const health = $("#setupHealth");
+  if (health) {
+    const issues = [];
+    if (!mon.up) {
+      issues.push("<strong>wTower offline</strong> — live connection tracking and auto-blocking are paused (start wTower from AppDeck).");
+    }
+    if (!intel.up) {
+      issues.push("<strong>wGrid offline</strong> — known-provider calming and threat-feed elevation are paused.");
+    }
+    health.hidden = issues.length === 0;
+    health.innerHTML = issues.length
+      ? `<span>⚠️ ${issues.join(" ")}</span><button class="btn ghost small" type="button" id="healthOpenPosture">Posture &amp; rules →</button>`
+      : "";
+    $("#healthOpenPosture")?.addEventListener("click", () => selectView("posture"));
+  }
+
   renderChecks();
-  renderFindings();
   renderMonitor();
 }
 
@@ -114,27 +194,6 @@ function renderChecks() {
         ${c.status === "unavailable" ? `<div class="desc">${esc(c.reason || "")}</div>` : `<div class="desc">${esc(c.description)}</div>`}
       </div>
       <span class="ms">${c.last_ms != null ? c.last_ms + "ms" : ""}</span>
-    </div>`).join("");
-}
-
-function renderFindings() {
-  const scan = status.scan || {};
-  const rows = [];
-  for (const [check, fs] of Object.entries(scan)) {
-    for (const f of fs) rows.push(f);
-  }
-  if (!rows.length) {
-    $("#findingList").innerHTML = `<p class="muted">Nothing on this scan — quiet machine.</p>`;
-    return;
-  }
-  rows.sort((a, b) => SEVS.indexOf(a.severity) - SEVS.indexOf(b.severity));
-  $("#findingList").innerHTML = rows.slice(0, 40).map((f) => `
-    <div class="finding">
-      <span class="tag sev-${esc(f.severity)}">${esc(f.severity)}</span><span class="tag">${esc(f.check)}</span>
-      ${f.verdict ? `<span class="tag verdict-${esc(f.verdict)}">${verdictLabel(f.verdict)}</span>` : ""}
-      <span class="t">${esc(f.title)}</span>
-      <div class="d">${esc(f.detail)}</div>
-      ${f.plain ? `<div class="d plain">${esc(f.plain)}</div>` : ""}
     </div>`).join("");
 }
 
@@ -284,14 +343,14 @@ function renderMonitor() {
     ${intelRow()}`;
 }
 
-// intelRow renders the IPolice line (known-IP intelligence) under the
+// intelRow renders the wGrid line (known-IP intelligence) under the
 // monitor summary; hidden while the optional app is not running.
 function intelRow() {
   const intel = status.wgrid || {};
   if (!intel.up) return "";
   const provs = (intel.providers || []).join(", ");
-  return `<div class="row"><span class="k">ipolice</span>
-    <span title="Known-IP intelligence: ${esc(provs)}">🚔 ${intel.networks} networks ·
+  return `<div class="row"><span class="k">wgrid</span>
+    <span title="Known-network intelligence from wGrid: ${esc(provs)}">🚔 ${intel.networks} networks ·
     ${(intel.providers || []).length} providers · ${timeOf(intel.updated_at)}</span></div>`;
 }
 
@@ -333,29 +392,56 @@ function renderAlerts() {
   if (checks.includes(alertFilter.check)) checkSel.value = alertFilter.check;
   else { alertFilter.check = checkSel.value; }
 
-  const needle = alertAppFilter.toLowerCase();
+  // static selects restore straight from the persisted filter state
+  $("#sevFilter").value = alertFilter.sev;
+  $("#alertState").value = alertFilter.state;
+  $("#alertTime").value = alertFilter.window;
+  $("#alertSort").value = alertFilter.sort;
+  $("#hideAcked").checked = alertFilter.hideAcked;
+
+  const appNeedle = alertAppFilter.toLowerCase();
+  const windowSecs = Number(alertFilter.window) || 0;
+  const now = Date.now() / 1000;
   const list = alerts.filter((a) =>
     (!alertFilter.sev || SEVS.indexOf(a.severity) <= SEVS.indexOf(alertFilter.sev)) &&
     (!alertFilter.check || a.check === alertFilter.check) &&
     (!alertFilter.state || silencingOf(a) === alertFilter.state) &&
-    (!needle || evidenceApp(a).toLowerCase().includes(needle)) &&
+    (!appNeedle || evidenceApp(a).toLowerCase().includes(appNeedle)) &&
+    (!windowSecs || a.ts >= now - windowSecs) &&
     (!alertFilter.hideAcked || !a.acked));
   if (!list.length) {
-    $("#alertList").innerHTML = `<p class="muted">No alerts${alertFilter.sev ? " at this severity" : ""} — wHawk is watching.</p>`;
+    const why = alertFilter.sev ? " at this severity" : "";
+    const when = windowSecs ? " in this window" : "";
+    $("#alertList").innerHTML = `<p class="muted">No alerts${why}${when} — wHawk is watching.</p>`;
     return;
   }
+  const sorters = {
+    new: (a, b) => b.ts - a.ts,
+    old: (a, b) => a.ts - b.ts,
+    // SEVS is critical-first, so its index already ranks severity descending
+    sev: (a, b) => (SEVS.indexOf(a.severity) - SEVS.indexOf(b.severity)) || (b.ts - a.ts),
+    sev_asc: (a, b) => (SEVS.indexOf(b.severity) - SEVS.indexOf(a.severity)) || (b.ts - a.ts),
+    hits: (a, b) => (b.count - a.count) || (b.ts - a.ts),
+  };
+  list.sort(sorters[alertFilter.sort] || sorters.new);
 
   $("#alertList").innerHTML = list.map((a) => `
     <div class="alert ${esc(a.severity)} ${a.acked ? "acked" : ""}" data-id="${a.id}">
-      <button class="btn ghost small ack" data-id="${a.id}">${a.acked ? "✓" : "ack"}</button>
-      <button class="btn ghost small del" data-id="${a.id}" title="delete this alert">🗑</button>
-      ${evidenceApp(a) ? alertExcludeBtn(evidenceApp(a)) + alertAutoAckBtn(evidenceApp(a)) : ""}
-      ${alertBlockBtn(a.evidence)}
-      <div class="row1">
-        <span class="sev">${esc(a.severity)}</span>
-        ${a.verdict ? `<span class="tag verdict-${esc(a.verdict)}">${verdictLabel(a.verdict)}</span>` : ""}
-        <span class="title">${esc(a.title)}</span>
+      <div class="alert-head">
+        <div class="alert-badges">
+          <span class="sev">${esc(a.severity)}</span>
+          ${a.verdict ? `<span class="tag verdict-${esc(a.verdict)}">${verdictLabel(a.verdict)}</span>` : ""}
+        </div>
+        <div class="alert-actions">
+          ${alertTowerLink(a.evidence)}
+          ${alertBlockBtn(a.evidence)}
+          ${alertRollbackBtn(a)}
+          ${evidenceApp(a) ? alertExcludeBtn(evidenceApp(a)) + alertAutoAckBtn(evidenceApp(a)) : ""}
+          <button class="btn ghost small ack" data-id="${a.id}">${a.acked ? "✓" : "ack"}</button>
+          <button class="btn ghost small del" data-id="${a.id}" title="delete this alert">🗑</button>
+        </div>
       </div>
+      <div class="title">${esc(a.title)}</div>
       <div class="detail">${esc(a.detail)}</div>
       ${a.plain ? `<div class="detail plain">${esc(a.plain)}</div>` : ""}
       <div class="meta">
@@ -421,6 +507,44 @@ function renderAlerts() {
       }
       b.disabled = false;
     }));
+  document.querySelectorAll(".alert button.asunblock").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await api("/api/wtower/unblock", {
+          method: "POST",
+          body: JSON.stringify({
+            alert_id: Number(b.dataset.id),
+            rule_id: Number(b.dataset.rule),
+            kind: b.dataset.kind || "ip",
+          }),
+        });
+        loadAlerts();
+      } catch (e) {
+        alert("Could not rollback block in wTower: " + e.message);
+        b.disabled = false;
+      }
+    }));
+}
+
+function alertTowerLink(ev) {
+  const url = status?.wtower?.url;
+  if (!url || !ev) return "";
+  const ip = ev.remote || ev.remote_ip || ev.ip;
+  const app = ev.app || ev.proc;
+  if (!ip && !app) return "";
+  return `<a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener" title="Inspect in wTower">↗ wTower</a>`;
+}
+
+function alertRollbackBtn(a) {
+  const ar = a?.evidence?.auto_response;
+  if (!ar) return "";
+  if (ar.rolled_back) return '<span class="tag">rolled back</span>';
+  if (ar.status === "dry_run") return '<span class="tag">dry-run</span>';
+  if (ar.status === "applied" && ar.rule_id > 0) {
+    return `<button class="btn ghost small asunblock" data-id="${a.id}" data-rule="${ar.rule_id}" data-kind="${esc(ar.kind || "ip")}" title="Remove auto-applied block in wTower">↩ rollback</button>`;
+  }
+  return "";
 }
 
 // alertExcludeBtn is the one-click watchdog silence on an alert row: the app
@@ -475,7 +599,7 @@ function alertBlockBtn(evidence) {
 function renderPermissions() {
   if (!permissionData) return;
   updateRemovalHelp(permissionData.platform);
-  const apps = (permissionData.apps || []).map((app) => ({
+  const apps = permissionApps().map((app) => ({
     ...app,
     permissions: (app.permissions || []).filter((p) => !isFirewallPermission(p)),
   }));
@@ -627,7 +751,7 @@ function isFirewallPermission(permission) {
 
 function renderFirewall() {
   if (!permissionData) return;
-  const apps = (permissionData.apps || []).map((app) => ({
+  const apps = permissionApps().map((app) => ({
     ...app,
     permissions: (app.permissions || []).filter(isFirewallPermission),
   })).filter((app) => app.permissions.length);
@@ -699,6 +823,7 @@ const SENS_KINDS = {
   microphone: "🎤 microphone",
   password_manager: "🔑 password manager",
   sensitive_file: "📄 sensitive file",
+  watched: "👁 watched path",
 };
 
 // App groups start collapsed and remember their open state across the
@@ -711,6 +836,7 @@ let lastSensFilterKey = "\x00";
 const sensKindWord = {
   camera: "camera", microphone: "microphone",
   password_manager: "password manager", sensitive_file: "sensitive file",
+  watched: "watched path",
 };
 
 function groupSummary(items) {
@@ -722,8 +848,8 @@ function groupSummary(items) {
 
 function renderSensitive() {
   if (!sensitiveData) return;
-  const access = sensitiveData.access || [];
-  const counts = { camera: 0, microphone: 0, password_manager: 0, sensitive_file: 0 };
+  const access = sensitiveAccess();
+  const counts = { camera: 0, microphone: 0, password_manager: 0, sensitive_file: 0, watched: 0 };
   let live = 0;
   for (const a of access) {
     if (counts[a.kind] != null) counts[a.kind]++;
@@ -747,6 +873,7 @@ function renderSensitive() {
     <button class="permission-stat ${kindSel === "microphone" ? "active" : ""}" type="button" data-sens-kind="microphone"><strong>${counts.microphone}</strong><span>microphone</span></button>
     <button class="permission-stat ${kindSel === "password_manager" ? "active" : ""}" type="button" data-sens-kind="password_manager"><strong>${counts.password_manager}</strong><span>password managers</span></button>
     <button class="permission-stat ${kindSel === "sensitive_file" ? "active" : ""}" type="button" data-sens-kind="sensitive_file"><strong>${counts.sensitive_file}</strong><span>sensitive files</span></button>
+    <button class="permission-stat ${kindSel === "watched" ? "active" : ""}" type="button" data-sens-kind="watched" title="Paths you asked to be told about — these alert on their own"><strong>${counts.watched}</strong><span>watched paths</span></button>
     <button class="permission-stat ${liveOnly ? "active" : ""}" type="button" data-sens-live="1"
       title="Show only accesses held right now (toggles the live-only filter)"><strong>${live}</strong><span>live right now</span></button>
     <span class="muted small">Scanned ${timeOf(sensitiveData.scanned_at)} · ${esc(sensitiveData.platform || "")}</span>`;
@@ -917,18 +1044,21 @@ function namesOverlap(a, b) {
 }
 
 async function loadExclusions() {
+  $("#exclusionList").innerHTML = `<p class="muted">Loading apps…</p>`;
   try {
-    const d = await api("/api/exclusions");
-    exclusions = d.exclusions || [];
-  } catch { /* server pre-dating the endpoint */ }
-  // the app list needs the inventory + live snapshot; fetch what's missing
-  if (!permissionData) {
-    try { permissionData = await api("/api/permissions"); } catch { /* optional */ }
+    try { exclusions = (await api("/api/exclusions")).exclusions || []; } catch { /* server pre-dating the endpoint */ }
+    // the app list needs the inventory + live snapshot; fetch what's missing
+    if (!permissionData) {
+      try { permissionData = await api("/api/permissions"); } catch { /* optional */ }
+    }
+    if (!sensitiveData) {
+      try { sensitiveData = await api("/api/sensitive"); } catch { /* optional */ }
+    }
+    renderExclusions();
+  } catch (e) {
+    // a render error used to leave the placeholder on screen for good
+    $("#exclusionList").innerHTML = `<p class="permission-warning">Could not load exclusions: ${esc(e.message)}</p>`;
   }
-  if (!sensitiveData) {
-    try { sensitiveData = await api("/api/sensitive"); } catch { /* optional */ }
-  }
-  renderExclusions();
 }
 
 // appSeenNow reports whether an app appears in a CURRENT scan — the Live
@@ -944,7 +1074,7 @@ function appSeenNow(name) {
     return !!lv && (lv === ln || lv.includes(ln) || ln.includes(lv));
   };
   if ((sensitiveData?.access || []).some((a) => overlaps(a.app))) return true;
-  const papp = (permissionData?.apps || []).find((a) => overlaps(a.name) || overlaps(a.identifier));
+  const papp = permissionApps().find((a) => overlaps(a.name) || overlaps(a.identifier));
   if (!papp) return false;
   const perms = papp.permissions || [];
   return perms.length === 0 || perms.some((p) => !p.stale);
@@ -976,8 +1106,8 @@ function renderExclusions() {
     byKey.set(key, row);
   };
   for (const a of alerts) add(evidenceApp(a), "watchdog");
-  for (const a of (sensitiveData?.access || [])) add(a.app, "live");
-  for (const app of (permissionData?.apps || [])) {
+  for (const a of sensitiveAccess()) add(a.app, "live");
+  for (const app of permissionApps()) {
     // inventory entries without a live permission grant have nothing to
     // exclude — no App Access rows to hide, no evidence they even run — so
     // they are skipped rather than padding the list with every installed app
@@ -1112,7 +1242,7 @@ function renderExclusions() {
     if (!x || !(x.targets || []).length) return "";
     const app = x.app;
     const targets = x.targets || [];
-    return `<tr class="ex-targets"><td colspan="5">
+    return `<tr class="ex-targets"><td colspan="6">
       <div class="muted small ex-target-head">Per-target exclusions — apply to this app touching this one path only:</div>
       ${targets.map((t) => `
         <div class="ex-target">
@@ -1129,7 +1259,7 @@ function renderExclusions() {
   };
   $("#exclusionList").innerHTML = `
     <table class="exclusion-table">
-      <thead><tr><th>App name</th><th>Watchdog</th><th>Auto-ack</th><th>Live Access</th><th>App Access</th></tr></thead>
+      <thead><tr><th>App name</th><th>Watchdog</th><th>Auto-ack</th><th>Live Access</th><th>App Access</th><th class="ex-del-cell" aria-label="Delete"></th></tr></thead>
       <tbody>${rows.map((r) => {
         const x = rowExclusion(r);
         return `<tr>
@@ -1140,14 +1270,14 @@ function renderExclusions() {
               <div class="ex-sub muted small">${esc(scopeLabel(r.scopes))}</div>
               ${r.names.length > 1 ? `<div class="ex-sub muted small">also seen as: ${r.names.slice(1).map(esc).join(", ")}</div>` : ""}
             </div>
-            <button class="btn ghost small row-action danger ex-del" data-app="${esc(r.name)}"
-              title="Delete this exclusion row entirely (scopes and per-target entries)">🗑</button>
           </div>
             ${notSeenNow(r) ? `<div class="permission-stale" title="No current scan sees this app — probably uninstalled, or only present in older alert history. Remove not-installed purges rows that carry a stored exclusion.">not seen in current scans</div>` : ""}</td>
           <td>${box(r.name, "watchdog", x)}</td>
           <td>${box(r.name, "auto_ack", x)}</td>
           <td>${box(r.name, "live", x)}</td>
           <td>${box(r.name, "app_access", x)}</td>
+          <td class="ex-del-cell"><button class="btn ghost small row-action danger ex-del" data-app="${esc(r.name)}"
+            title="Delete this exclusion row entirely (scopes and per-target entries)">🗑</button></td>
         </tr>${targetRows(x)}`;
       }).join("")}</tbody>
     </table>`;
@@ -1331,7 +1461,7 @@ function wirePermissionActions(container) {
         (guardrailsOff ? "\n\n⚠️ Guardrails are OFF: Apple/system targets will not be refused." : "");
       if (!confirm(question)) return;
       try {
-        const resp = await fetch(url, { method: "POST", body: JSON.stringify(body) });
+        const resp = await fetch(apiURL(url), { method: "POST", body: JSON.stringify(body) });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.error) {
           alert("Failed: " + (data.error || resp.status));
@@ -1433,28 +1563,303 @@ function selectView(view) {
   const sensitive = view === "sensitive";
   const exclusions = view === "exclusions";
   const ports = view === "ports";
-  $("#dashboardView").hidden = permissions || firewall || sensitive || exclusions || ports;
+  const resources = view === "resources";
+  const posture = view === "posture";
+  const settings = view === "settings";
+  const activity = sensitive || ports || permissions;
+  const rulesGrp = posture || firewall || exclusions;
+  const overview = !activity && !rulesGrp && !settings && !resources;
+
+  $("#dashboardView").hidden = !overview;
+  $("#postureView").hidden = !posture;
+  $("#settingsView").hidden = !settings;
+  $("#resourcesView").hidden = !resources;
   $("#portsView").hidden = !ports;
   $("#permissionsView").hidden = !permissions;
   $("#firewallView").hidden = !firewall;
   $("#sensitiveView").hidden = !sensitive;
   $("#exclusionsView").hidden = !exclusions;
-  $("#dashboardTab").classList.toggle("selected", !permissions && !firewall && !sensitive && !exclusions && !ports);
+
+  if ($("#activitySubNav")) $("#activitySubNav").hidden = !activity;
+  if ($("#rulesSubNav")) $("#rulesSubNav").hidden = !rulesGrp;
+
+  $("#dashboardTab").classList.toggle("selected", overview);
+  $("#resourcesTab")?.classList.toggle("selected", resources);
+  $("#activityTab")?.classList.toggle("selected", activity);
+  $("#rulesTab")?.classList.toggle("selected", rulesGrp);
+  $("#postureTab")?.classList.toggle("selected", posture);
+  $("#settingsTab").classList.toggle("selected", settings);
   $("#portsTab").classList.toggle("selected", ports);
   $("#permissionsTab").classList.toggle("selected", permissions);
   $("#firewallTab").classList.toggle("selected", firewall);
   $("#sensitiveTab").classList.toggle("selected", sensitive);
   $("#exclusionsTab").classList.toggle("selected", exclusions);
-  $("#dashboardTab").setAttribute("aria-selected", String(!permissions && !firewall && !sensitive && !exclusions && !ports));
+
+  $("#dashboardTab").setAttribute("aria-selected", String(overview));
+  $("#resourcesTab")?.setAttribute("aria-selected", String(resources));
+  $("#activityTab")?.setAttribute("aria-selected", String(activity));
+  $("#rulesTab")?.setAttribute("aria-selected", String(rulesGrp));
+  $("#postureTab")?.setAttribute("aria-selected", String(posture));
+  $("#settingsTab").setAttribute("aria-selected", String(settings));
   $("#portsTab").setAttribute("aria-selected", String(ports));
   $("#permissionsTab").setAttribute("aria-selected", String(permissions));
   $("#firewallTab").setAttribute("aria-selected", String(firewall));
   $("#sensitiveTab").setAttribute("aria-selected", String(sensitive));
   $("#exclusionsTab").setAttribute("aria-selected", String(exclusions));
+
   if ((permissions || firewall) && !permissionData) loadPermissions();
   if (sensitive) loadSensitive();
   if (exclusions) loadExclusions();
   if (ports) loadPorts();
+  if (resources) loadResources();
+  if (posture) loadPosture();
+  if (settings) {
+    loadNotify();
+    loadWatchPaths();
+  }
+}
+
+// Resources: what is eating CPU and memory. The two tables take the top
+// of each list from one scan's snapshot; the threshold card saves the
+// moment its button is pressed, and the answer redraws the inputs.
+let resourcesData = null;
+let resourcesCardDrawn = false; // the threshold card has been drawn from the server
+
+function fmtMB(mb) {
+  if (mb >= 1024) return (mb / 1024).toFixed(1) + " GB";
+  return mb.toFixed(1) + " MB";
+}
+
+function resTable(rows, sortBy) {
+  const top = [...rows].sort((a, b) => (b[sortBy] || 0) - (a[sortBy] || 0)).slice(0, 12);
+  const body = top.map((r) => {
+    const cpu = (r.cpu_pct || 0).toFixed(1);
+    return `<tr><td class="res-name" title="${esc(r.name)}">${esc(r.name)}</td>` +
+      `<td class="num">${r.pid}</td>` +
+      `<td class="num"${(r.cpu_pct || 0) > 100 ? ' title="more than one core"' : ""}>${cpu}%</td>` +
+      `<td class="num">${fmtMB(r.mem_mb || 0)}</td></tr>`;
+  }).join("");
+  return `<table class="res-table"><thead><tr><th>Process</th><th class="num">PID</th>` +
+    `<th class="num">CPU</th><th class="num">Memory</th></tr></thead>` +
+    `<tbody>${body || '<tr><td colspan="4" class="muted">Nothing sampled yet</td></tr>'}</tbody></table>`;
+}
+
+// renderAlertThresholds draws the threshold card from what the server has
+// in force. Only the first load of the tab and a save call it — never the
+// periodic refresh, which would wipe a number the user is still typing.
+function renderAlertThresholds() {
+  const cfg = (resourcesData && resourcesData.alert) || {};
+  $("#resAlertEnabled").checked = !!cfg.enabled;
+  $("#resAlertCpu").value = cfg.cpu_pct || "";
+  $("#resAlertMem").value = cfg.mem_mb || "";
+}
+
+function renderResources() {
+  if (!$("#resourcesView") || !resourcesData) return;
+  const rows = Array.isArray(resourcesData.procs) ? resourcesData.procs : [];
+  $("#resCpuTable").innerHTML = resTable(rows, "cpu_pct");
+  $("#resMemTable").innerHTML = resTable(rows, "mem_mb");
+  const notes = (resourcesData.notes || []).map((n) => esc(n)).join(" ");
+  const mem = resourcesData.total_mem_mb ? ` · ${fmtMB(resourcesData.total_mem_mb)} RAM` : "";
+  const at = resourcesData.scanned_at ? `Scanned ${timeOf(resourcesData.scanned_at)}` : "Not sampled yet";
+  $("#resMeta").textContent =
+    `${at} · ${rows.length} processes${mem}${notes ? " · " + notes : ""}`;
+}
+
+async function loadResources() {
+  if (!$("#resourcesView") || $("#resourcesView").hidden) return;
+  try {
+    resourcesData = await api("/api/resources");
+    renderResources();
+    // the card is drawn from the server once, when the tab opens; after
+    // that only a save redraws it, so a refresh cannot wipe an unsaved edit
+    if (!resourcesCardDrawn) {
+      renderAlertThresholds();
+      resourcesCardDrawn = true;
+    }
+  } catch (e) {
+    $("#resMeta").textContent = "Could not load resources: " + e.message;
+  }
+}
+
+$("#resAlertSave")?.addEventListener("click", async () => {
+  const btn = $("#resAlertSave");
+  const state = $("#resAlertState");
+  btn.disabled = true;
+  try {
+    const body = { enabled: $("#resAlertEnabled").checked };
+    const cpu = parseFloat($("#resAlertCpu").value);
+    const mem = parseFloat($("#resAlertMem").value);
+    if (!Number.isNaN(cpu)) body.cpu_pct = cpu;
+    if (!Number.isNaN(mem)) body.mem_mb = mem;
+    const d = await api("/api/resources/alerts", { method: "POST", body: JSON.stringify(body) });
+    resourcesData = { ...resourcesData, alert: d.alert };
+    renderAlertThresholds();
+    const a = d.alert || {};
+    state.textContent = a.enabled
+      ? `Saved — alerting over ${a.cpu_pct}% CPU or ${fmtMB(a.mem_mb || 0)} of memory`
+      : "Saved — threshold alerts are off";
+  } catch (e) {
+    state.textContent = "Could not save: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Notifications: what wHawk itself pops up. Every box saves the moment it
+// changes, and the server answers with what it stored — drawn again here,
+// so a failed save leaves the boxes showing what is really in force.
+const SEV_NAMES = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
+let notifyData = null;
+
+function renderNotify(d) {
+  if (!$("#notifyBox")) return;
+  notifyData = d || {};
+  $("#notifyDesktop").checked = !!notifyData.desktop;
+  $("#notifySound").checked = !!notifyData.sound;
+  // the sound is the pop-up's: nothing to switch while pop-ups are off
+  $("#notifySound").disabled = !notifyData.desktop;
+  const picked = new Set(Array.isArray(notifyData.severities) ? notifyData.severities : []);
+  document.querySelectorAll("#notifySevs input").forEach((c) => { c.checked = picked.has(c.value); });
+  const n = notifyData.notifier;
+  const also = Array.isArray(n?.also) ? n.also : [];
+  $("#notifyMethod").textContent = !n ? "" : n.available
+    ? `Shown with ${n.name}${also.length ? `, or failing that ${also.join(", ")}` : ""}`
+    : "No notification tool found on this system";
+}
+
+async function loadNotify() {
+  if (!$("#notifyBox")) return;
+  try {
+    renderNotify(await api("/api/notify"));
+  } catch { /* server pre-dating the endpoint */ }
+}
+
+async function saveNotify(change) {
+  const state = $("#notifyState");
+  try {
+    const d = await api("/api/notify", { method: "POST", body: JSON.stringify(change) });
+    renderNotify(d);
+    if (!change.severities) {
+      state.textContent = "Saved";
+    } else {
+      const picked = (d.severities || []).map((s) => SEV_NAMES[s] || s);
+      state.textContent = picked.length
+        ? `Saved — you are told about ${picked.join(", ")}`
+        : "Saved — no severity is chosen, so nothing is sent";
+    }
+  } catch (err) {
+    state.textContent = "Could not save: " + err.message;
+  }
+}
+
+$("#notifyDesktop")?.addEventListener("change", (e) => saveNotify({ desktop: e.target.checked }));
+$("#notifySound")?.addEventListener("change", (e) => saveNotify({ sound: e.target.checked }));
+document.querySelectorAll("#notifySevs input").forEach((c) =>
+  c.addEventListener("change", () => {
+    saveNotify({
+      severities: [...document.querySelectorAll("#notifySevs input:checked")].map((x) => x.value),
+    });
+  }));
+// The test button reports what happened, including a tool that refused and
+// what it said — that is how a permission switched off in the system
+// settings becomes visible.
+const NOTIFIER_WHO = { "Notification Center (osascript)": "Script Editor", "terminal-notifier": "terminal-notifier" };
+function refusalsOf(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((x) => `${x.method}: ${String(x?.output || "").replace(/\s+/g, " ").trim()}`)
+    .filter((line) => !line.endsWith(":"));
+}
+$("#notifyTest")?.addEventListener("click", async () => {
+  const btn = $("#notifyTest");
+  const state = $("#notifyState");
+  btn.disabled = true;
+  state.textContent = "Sending…";
+  try {
+    const r = await fetch(apiURL("/api/notify/test"), { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    const refused = refusalsOf(d.refused);
+    if (r.ok && d.ok) {
+      const who = NOTIFIER_WHO[d.method] || "it";
+      state.textContent = `Sent with ${d.method}. No banner or sound? A Focus / Do Not Disturb mode mutes pop-ups ` +
+        "until it ends — they wait in the notification list (click the clock). Still nothing there? Check that the " +
+        `system allows notifications for ${who}.` +
+        (refused.length ? ` ${refused.join(" ")}` : "");
+    } else {
+      state.textContent = `Not sent — ${d.error || `HTTP ${r.status}`}.` +
+        (refused.length ? ` ${refused.join(" ")}` : "");
+    }
+  } catch (err) {
+    state.textContent = "The test could not be sent: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Watched paths -------------------------------------------------------------
+// watch_paths: the folders and files the user wants to be told about. It has
+// its own endpoint, so saving leaves the rest of rules.user.json untouched.
+// The examples and the wTower hint in this server's own terms: paths are
+// written with "\" on Windows, and the monitor's file watcher is enabled a
+// different way on each system.
+const WATCH_BY_OS = {
+  darwin: {
+    example: "/Users/you/.ssh\n~/Documents/Invoices\n/Volumes/USB-Stick",
+    hint: "in wTower, click <strong>Grant</strong> on the Files chip and add these folders to its watched folders.",
+  },
+  windows: {
+    example: "C:\\Users\\you\\.ssh\n~\\Documents\\Invoices\nD:\\USB-Stick",
+    hint: "in wTower, add these folders to its watched folders, run it as Administrator and enable " +
+      "<code>openfiles /local on</code> — without that it reports a change but not the program behind it.",
+  },
+  linux: {
+    example: "~/.ssh\n~/Documents/Invoices\n/media/you/USB-Stick",
+    hint: "in wTower, add these folders to its watched folders and run it with sudo and auditd for full " +
+      "detail — without root it only reports files still open.",
+  },
+};
+WATCH_BY_OS.other = WATCH_BY_OS.linux;
+
+async function loadWatchPaths() {
+  if (!$("#watchPaths")) return;
+  // until the status has named the system, the page's own (macOS) wording stands
+  const byOs = status?.os && (WATCH_BY_OS[status.os] || WATCH_BY_OS.other);
+  if (byOs) {
+    $("#watchPaths").placeholder = byOs.example;
+    $("#watchHint").innerHTML = byOs.hint;
+  }
+  try {
+    const d = await api("/api/watch");
+    $("#watchPaths").value = (d.watch_paths || []).join("\n");
+    $("#watchState").textContent = "";
+  } catch { /* server pre-dating the endpoint */ }
+}
+$("#watchSave")?.addEventListener("click", async () => {
+  const paths = $("#watchPaths").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  const btn = $("#watchSave");
+  btn.disabled = true;
+  try {
+    const d = await api("/api/watch", { method: "POST", body: JSON.stringify({ paths }) });
+    const saved = d.watch_paths || [];
+    $("#watchPaths").value = saved.join("\n");
+    $("#watchState").textContent = `${saved.length} watched — Live Access and alerts follow from the next scan`;
+    if (!$("#sensitiveView").hidden) loadSensitive();
+  } catch (e) {
+    $("#watchState").textContent = "Could not save: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadPosture() {
+  try {
+    const d = await api("/api/posture");
+    const mode = d.posture || "monitor";
+    if ($("#postureTag")) $("#postureTag").textContent = mode;
+    document.querySelectorAll(".posture-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.posture === mode);
+    });
+  } catch { /* non-fatal */ }
 }
 
 // data loading -------------------------------------------------------------
@@ -1481,15 +1886,30 @@ async function loadPorts() {
 }
 
 // events --------------------------------------------------------------------
-$("#sevFilter").addEventListener("change", (e) => { alertFilter.sev = e.target.value; renderAlerts(); });
-$("#alertApp").addEventListener("change", (e) => { alertAppFilter = e.target.value; renderAlerts(); });
-$("#hideAcked").addEventListener("change", (e) => { alertFilter.hideAcked = e.target.checked; renderAlerts(); });
+$("#sevFilter").addEventListener("change", (e) => { alertFilter.sev = e.target.value; saveAlertPrefs(); renderAlerts(); });
+$("#alertApp").addEventListener("change", (e) => { alertAppFilter = e.target.value; saveAlertPrefs(); renderAlerts(); });
+$("#hideAcked").addEventListener("change", (e) => { alertFilter.hideAcked = e.target.checked; saveAlertPrefs(); renderAlerts(); });
+$("#alertTime").addEventListener("change", (e) => { alertFilter.window = e.target.value; saveAlertPrefs(); renderAlerts(); });
+$("#alertSort").addEventListener("change", (e) => { alertFilter.sort = e.target.value; saveAlertPrefs(); renderAlerts(); });
 $("#dashboardTab").addEventListener("click", () => selectView("dashboard"));
+$("#resourcesTab")?.addEventListener("click", () => selectView("resources"));
+$("#refreshResources")?.addEventListener("click", () => loadResources());
+$("#activityTab")?.addEventListener("click", () => selectView("sensitive"));
+$("#rulesTab")?.addEventListener("click", () => selectView("posture"));
+$("#postureTab")?.addEventListener("click", () => selectView("posture"));
 $("#portsTab").addEventListener("click", () => selectView("ports"));
 $("#sensitiveTab").addEventListener("click", () => selectView("sensitive"));
 $("#permissionsTab").addEventListener("click", () => selectView("permissions"));
 $("#firewallTab").addEventListener("click", () => selectView("firewall"));
 $("#exclusionsTab").addEventListener("click", () => selectView("exclusions"));
+$("#settingsTab").addEventListener("click", () => selectView("settings"));
+document.querySelectorAll(".posture-card").forEach((c) =>
+  c.addEventListener("click", async () => {
+    await api("/api/posture", { method: "POST", body: JSON.stringify({ posture: c.dataset.posture }) });
+    loadPosture();
+  }));
+$("#postureResetBase")?.addEventListener("click", () => $("#resetBase")?.click());
+$("#postureEditRaw")?.addEventListener("click", () => $("#editRules")?.click());
   $("#refreshExclusions").addEventListener("click", loadExclusions);
   $("#exclusionSearch").addEventListener("input", renderExclusions);
   $("#exclusionScope").addEventListener("change", renderExclusions);
@@ -1569,7 +1989,7 @@ $("#clearSensitiveFilters").addEventListener("click", () => {
 });
 $("#toggleSensitiveGroups").addEventListener("click", () => {
   if (!sensitiveData) return;
-  const apps = [...new Set((sensitiveData.access || []).map((a) => a.app))];
+  const apps = [...new Set(sensitiveAccess().map((a) => a.app))];
   if (apps.some((a) => !openSensitiveApps.has(a))) {
     apps.forEach((a) => openSensitiveApps.add(a));
   } else {
@@ -1579,7 +1999,7 @@ $("#toggleSensitiveGroups").addEventListener("click", () => {
 });
 $("#togglePermissionGroups").addEventListener("click", () => {
   if (!permissionData) return;
-  const keys = (permissionData.apps || [])
+  const keys = permissionApps()
     .filter((a) => (a.permissions || []).some((p) => !isFirewallPermission(p)))
     .map((a) => String(a.identifier || a.name));
   if (keys.some((k) => !openPermissionApps.has(k))) {
@@ -1635,8 +2055,8 @@ $("#clearFirewallFilters").addEventListener("click", () => {
   $("#firewallDirection").value = "";
   renderFirewall();
 });
-$("#alertCheck").addEventListener("change", (e) => { alertFilter.check = e.target.value; renderAlerts(); });
-$("#alertState").addEventListener("change", (e) => { alertFilter.state = e.target.value; renderAlerts(); });
+$("#alertCheck").addEventListener("change", (e) => { alertFilter.check = e.target.value; saveAlertPrefs(); renderAlerts(); });
+$("#alertState").addEventListener("change", (e) => { alertFilter.state = e.target.value; saveAlertPrefs(); renderAlerts(); });
 $("#ackAll").addEventListener("click", async () => {
   await api("/api/ack", { method: "POST", body: JSON.stringify({ all: true }) });
   loadAlerts();
@@ -1647,7 +2067,79 @@ $("#delAcked").addEventListener("click", async () => {
   loadStatus();
   loadAlerts();
 });
-$("#exportBtn").addEventListener("click", () => location.href = "/api/export");
+$("#scanInterval")?.addEventListener("change", async (e) => {
+  const tick_seconds = Number(e.target.value);
+  try {
+    await api("/api/scan/interval", {
+      method: "POST",
+      body: JSON.stringify({ tick_seconds }),
+    });
+    loadStatus();
+  } catch (err) {
+    alert("Could not update scan interval: " + err.message);
+  }
+});
+
+// A download is saved by whatever shows this page: the browser when wHawk is
+// opened alone, the launcher when the page sits in one of its tabs — under
+// the launcher's own folder permissions. In a frame, then, wHawk writes the
+// file itself, into its own data folder, and shows where; nothing is asked
+// of the launcher.
+const IN_A_FRAME = (() => {
+  try {
+    return window.parent !== window;
+  } catch {
+    return true;
+  }
+})();
+const showWord = /Mac/.test(navigator.platform || "") ? "Show in Finder" : "Show folder";
+
+$("#exportBtn").addEventListener("click", async () => {
+  const btn = $("#exportBtn");
+  const note = $("#exportNote");
+  btn.disabled = true;
+  try {
+    if (IN_A_FRAME) {
+      const d = await api("/api/export/save", { method: "POST" });
+      note.hidden = false;
+      note.textContent = "Saved to ";
+      const where = document.createElement("code");
+      where.textContent = d.display || d.path;
+      note.appendChild(where);
+      note.appendChild(document.createTextNode(" "));
+      const reveal = document.createElement("button");
+      reveal.className = "btn small";
+      reveal.textContent = showWord;
+      reveal.addEventListener("click", async () => {
+        reveal.disabled = true;
+        try {
+          await api("/api/export/reveal", { method: "POST", body: JSON.stringify({ path: d.path }) });
+        } catch (err) {
+          note.textContent = "Could not show the file: " + err.message;
+        }
+        reveal.disabled = false;
+      });
+      note.appendChild(reveal);
+      return;
+    }
+    const res = await fetch(apiURL("/api/export"));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `whawk-alerts-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    note.hidden = false;
+    note.textContent = "Export failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("#resetBase").addEventListener("click", async () => {
   if (!confirm("Forget all learned baselines (gateway, DNS, endpoints, persistence, TCC grants)?")) return;
   await api("/api/baseline", { method: "POST" });
@@ -1670,7 +2162,7 @@ $("#rulesSave").addEventListener("click", async () => {
 
 // SSE -----------------------------------------------------------------------
 function connectSSE() {
-  const es = new EventSource("/api/stream");
+  const es = new EventSource(apiURL("/api/stream"));
   es.onmessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
@@ -1687,6 +2179,7 @@ function connectSSE() {
       // Live Access mirrors the fast scan cadence while its tab is open
       if (msg.type === "scan" && !$("#sensitiveView").hidden) loadSensitive();
       if (msg.type === "scan" && !$("#portsView").hidden) loadPorts();
+      if (msg.type === "scan" && !$("#resourcesView").hidden) loadResources();
     }
   };
   es.onerror = () => { es.close(); setTimeout(connectSSE, 4000); };
@@ -1694,6 +2187,7 @@ function connectSSE() {
 
 // boot ----------------------------------------------------------------------
 (async () => {
+  loadAlertPrefs();
   await loadStatus();
   await loadAlerts();
   // exclusion state for the alert rows' 🔕 buttons (light fetch; the

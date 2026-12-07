@@ -1,13 +1,14 @@
 package main
 
-/* Reveal: the 📂 button next to every trace and exclusion — shows the
- * location in the system file manager (Finder on macOS with the item
- * selected, Explorer on Windows, xdg-open elsewhere).
+/* Reveal: the 📂 button next to every trace, exclusion and startup item —
+ * shows the location in the system file manager (Finder on macOS with the
+ * item selected, Explorer on Windows, xdg-open elsewhere).
  *
  * Non-destructive, but validated like every path-taking endpoint: the path
  * must be absolute, exist on disk, and sit strictly inside one of the roots
- * whose contents the Traces tab manages — so the client can never make the
- * server pop open arbitrary system locations.
+ * whose contents the Traces tab manages — or be the file of a startup item
+ * the Startup tab lists — so the client can never make the server pop open
+ * arbitrary system locations.
  */
 
 import (
@@ -41,6 +42,18 @@ func revealAllowed(p string) bool {
 	return false
 }
 
+// startupRevealable reports whether p is the file of an item the Startup tab
+// lists — the system-wide agents live in /Library, outside every root above.
+// Only the scanned list's own paths open, never an arbitrary /Library path.
+func startupRevealable(p string) bool {
+	for _, it := range listStartup() {
+		if it.Path == p {
+			return filepath.IsAbs(p)
+		}
+	}
+	return false
+}
+
 func (s *server) handleReveal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
@@ -54,7 +67,7 @@ func (s *server) handleReveal(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "path must be absolute")
 		return
 	}
-	if !revealAllowed(p) {
+	if !revealAllowed(p) && !startupRevealable(p) {
 		fail(w, http.StatusBadRequest, "path is outside the folders wPurge manages")
 		return
 	}

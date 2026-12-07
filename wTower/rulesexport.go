@@ -42,8 +42,10 @@ type RuleExport struct {
 	DNS        []*DNSRule `json:"dns"`
 }
 
-// buildRuleExport snapshots the current rule set.
+// buildRuleExport snapshots the current rule set. A lapsed temporary rule is
+// on its way out (the reaper lifts it) and is not part of it.
 func buildRuleExport(ctx *Ctx) (*RuleExport, error) {
+	now := Now()
 	blocks, err := ctx.Store.ListBlocks()
 	if err != nil {
 		return nil, err
@@ -52,11 +54,23 @@ func buildRuleExport(ctx *Ctx) (*RuleExport, error) {
 	if err != nil {
 		return nil, err
 	}
+	liveBlocks := make([]*Block, 0, len(blocks))
+	for _, b := range blocks {
+		if !blockExpired(b, now) {
+			liveBlocks = append(liveBlocks, b)
+		}
+	}
+	liveDNS := make([]*DNSRule, 0, len(dns))
+	for _, r := range dns {
+		if !dnsRuleExpired(r, now) {
+			liveDNS = append(liveDNS, r)
+		}
+	}
 	return &RuleExport{
 		Version:    ruleExportVersion,
 		ExportedAt: float64(time.Now().UnixNano()) / 1e9,
-		Blocks:     blocks,
-		DNS:        dns,
+		Blocks:     liveBlocks,
+		DNS:        liveDNS,
 	}, nil
 }
 
@@ -130,6 +144,8 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 
 	addedBlocks, skippedBlocks, badBlocks := 0, 0, []string{}
 	addedDNS, skippedDNS, badDNS := 0, 0, []string{}
+	expiredBlocks, expiredDNS := 0, 0
+	now := Now()
 
 	// blocks -------------------------------------------------------------
 	existing := map[string]bool{}
@@ -153,6 +169,12 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 		if b == nil {
 			continue
 		}
+		// a lapsed temporary rule is already over — drop it rather than carry
+		// a deadline the validation below would refuse anyway
+		if blockExpired(b, now) {
+			expiredBlocks++
+			continue
+		}
 		if !blockTypes[b.Type] {
 			badBlocks = append(badBlocks, fmt.Sprintf("unknown type %q", b.Type))
 			continue
@@ -164,12 +186,20 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 			badBlocks = append(badBlocks, err.Error())
 			continue
 		}
+		// a live temporary rule keeps its deadline and provenance: an
+		// exported wHawk time-out must not come back as a permanent block
+		meta, err := importedRuleMeta(b.ExpiresAt, b.Source, b.Reason, b.AlertID)
+		if err != nil {
+			badBlocks = append(badBlocks, err.Error())
+			continue
+		}
 		id := blockIdentity(b)
 		if existing[id] {
 			skippedBlocks++
 			continue
 		}
-		if _, err := ctx.Store.AddBlock(b.Type, b.Action, b.Value, b.AppPath, b.Detail); err != nil {
+		if _, err := ctx.Store.AddBlock(b.Type, b.Action, b.Value, b.AppPath, b.Detail,
+			meta); err != nil {
 			badBlocks = append(badBlocks, err.Error())
 			continue
 		}
@@ -201,6 +231,10 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 			if d == nil {
 				continue
 			}
+			if dnsRuleExpired(d, now) {
+				expiredDNS++
+				continue
+			}
 			if !dnsTypes[d.Type] {
 				badDNS = append(badDNS, fmt.Sprintf("unknown type %q", d.Type))
 				continue
@@ -211,8 +245,14 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			// AddRule validates and normalizes (domains parsed, action
-			// block/allow) exactly like the dashboard's add path
-			if _, err := ctx.DNSShield.AddRule(d.Type, d.Action, d.Value); err != nil {
+			// block/allow) exactly like the dashboard's add path; the TTL
+			// and provenance ride the same gate as the firewall's import
+			meta, err := importedRuleMeta(d.ExpiresAt, d.Source, d.Reason, d.AlertID)
+			if err != nil {
+				badDNS = append(badDNS, err.Error())
+				continue
+			}
+			if _, err := ctx.DNSShield.AddRule(d.Type, d.Action, d.Value, meta); err != nil {
 				badDNS = append(badDNS, err.Error())
 				continue
 			}
@@ -233,7 +273,7 @@ func postRulesImport(ctx *Ctx, w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "replace": replace, "applied": applied,
-		"blocks": map[string]any{"added": addedBlocks, "skipped": skippedBlocks, "rejected": badBlocks},
-		"dns":    map[string]any{"added": addedDNS, "skipped": skippedDNS, "rejected": badDNS},
+		"blocks": map[string]any{"added": addedBlocks, "skipped": skippedBlocks, "rejected": badBlocks, "expired": expiredBlocks},
+		"dns":    map[string]any{"added": addedDNS, "skipped": skippedDNS, "rejected": badDNS, "expired": expiredDNS},
 	})
 }

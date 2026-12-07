@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"wtower"
 	"wtower/collectors"
@@ -26,6 +27,7 @@ func main() {
 	port := flag.Int("port", 0, "port (default from config: 8765)")
 	openBrowserFlag := flag.Bool("open", false, "open the dashboard in the default browser")
 	debug := flag.Bool("debug", false, "verbose HTTP logging")
+	lanSnapshot := flag.String("lan-snapshot", "", "(internal) run as wTower's LAN helper: read the neighbor table, write it to this file, exit")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: monitor [--config PATH] [--host HOST] "+
 			"[--port PORT] [--open] [--debug]\n\n"+
@@ -34,6 +36,13 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+
+	// The LAN helper (landiscovery_darwin.go) is this same binary, copied
+	// into an app bundle so macOS asks for Local Network access in wTower's
+	// own name. It answers and exits — no dashboard, no store.
+	if *lanSnapshot != "" {
+		os.Exit(wtower.RunLANHelper(*lanSnapshot))
+	}
 
 	// PORT/APPDECK_PORT contract: the deck assigns a stable port via env
 	// unless --port was passed explicitly.
@@ -105,6 +114,8 @@ func main() {
 			fmt.Printf("[dns] shield listening on 127.0.0.1:%d\n", shield.Port())
 		}
 	}
+	// expiry reaper: lifts expired temporary (TTL) blocks and DNS rules
+	reaper := wtower.NewReaper(ctx)
 	// the Report tab's daily usage rollup names destinations at flush time
 	wtower.WireReportRollup(ctx)
 
@@ -168,6 +179,12 @@ func main() {
 		}
 	}()
 
+	// lift rules that expired while the app was offline BEFORE the stored
+	// rules re-apply, so a lapsed temporary block never comes back
+	if lifted := reaper.Sweep(); lifted > 0 {
+		fmt.Printf("[blocks] lifted %d expired rule(s) at startup\n", lifted)
+	}
+
 	// re-apply stored rules while the dashboard is already serving: pf
 	// anchors reload without holding the web UI hostage
 	if _, err := enf.StartupReconcile(); err != nil {
@@ -177,6 +194,10 @@ func main() {
 		fmt.Println("[blocks] blocking is PAUSED — stored rules stay " +
 			"unenforced until resumed from the dashboard")
 	}
+	reaper.Start(30 * time.Second)
+	// LAN devices turn offline ten minutes after their last sighting, so the
+	// panel needs discovery to rerun on its own, not only on a Scan click.
+	lanScanner := wtower.StartLANScanner(ctx)
 
 	if *openBrowserFlag || cfg.GetBool("open_browser", false) {
 		openBrowser(url)
@@ -187,6 +208,8 @@ func main() {
 	select {
 	case <-sigCh:
 		fmt.Println("\nshutting down...")
+		reaper.Stop()
+		lanScanner.Stop()
 		for _, col := range ctx.Collectors() {
 			col.Stop()
 		}

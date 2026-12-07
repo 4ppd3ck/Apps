@@ -302,8 +302,10 @@ func wgridBaseURL() string {
 // the launcher hands every app it spawns an APPDECK_LAUNCHER_URL; the
 // well-known dashboard port is the fallback (wGrid's wired.go contract).
 func wgridLauncherURL() string {
-	if v := os.Getenv("APPDECK_LAUNCHER_URL"); v != "" {
-		return strings.TrimRight(v, "/")
+	for _, env := range []string{"APPDECK_LAUNCHER_URL", "APPDECK_BUS_URL"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return strings.TrimRight(v, "/")
+		}
 	}
 	return launcherDefaultURL
 }

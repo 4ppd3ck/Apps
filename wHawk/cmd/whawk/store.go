@@ -350,6 +350,43 @@ func (s *Store) SaveEndpoints(ep map[string]any) {
 	s.saveBaselineLocked()
 }
 
+// SetAlertAutoResponse attaches auto-response metadata to an alert's Evidence.
+func (s *Store) SetAlertAutoResponse(alertID int64, ar map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.alerts {
+		if a.ID != alertID {
+			continue
+		}
+		if a.Evidence == nil {
+			a.Evidence = map[string]any{}
+		}
+		a.Evidence["auto_response"] = ar
+		s.saveAlertsLocked()
+		return
+	}
+}
+
+// MarkAlertRolledBack marks an alert's auto_response as rolled back.
+func (s *Store) MarkAlertRolledBack(alertID int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.alerts {
+		if a.ID != alertID || a.Evidence == nil {
+			continue
+		}
+		ar, ok := a.Evidence["auto_response"].(map[string]any)
+		if !ok {
+			return false
+		}
+		ar["rolled_back"] = true
+		ar["status"] = "rolled_back"
+		s.saveAlertsLocked()
+		return true
+	}
+	return false
+}
+
 // Summary for /api/status.
 func (s *Store) Summary() map[string]any {
 	s.mu.Lock()

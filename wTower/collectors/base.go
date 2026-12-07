@@ -220,25 +220,41 @@ func (b *BaseCollector) registerProc(cmd *exec.Cmd) {
 	b.procsMu.Unlock()
 }
 
-func (b *BaseCollector) killProcs() {
+// reapProcs takes ownership of the registered children — TERM, KILL after
+// a grace period, then the reap — and returns each Cmd's Wait error. The
+// single os/exec Wait per Cmd belongs to whoever holds the list: a
+// collector loop that saw its stream end and Stop's kill group both land
+// here, and two concurrent Waits on one Cmd are a data race on os/exec
+// internals (race-detector-confirmed at shutdown). A caller that arrives
+// late finds an empty list and gets no results back.
+func (b *BaseCollector) reapProcs() []error {
 	b.procsMu.Lock()
 	procs := b.procs
 	b.procs = nil
 	b.procsMu.Unlock()
-	for _, p := range procs {
-		if p.Process != nil {
-			// TERM first: a wrapper like `sudo fs_usage` relays the signal
-			// to its privileged child and both exit -- a SIGKILL'd sudo
-			// cannot relay, leaving the root child orphaned (a lone root
-			// fs_usage blocks every future trace and the monitor cannot
-			// kill it). KILL is only the escalation after a grace period.
-			_ = wtower.KillCmdGroup(p.Process, syscall.SIGTERM)
-			time.Sleep(300 * time.Millisecond)
-			_ = wtower.KillCmdGroup(p.Process, syscall.SIGKILL)
-			// Kill without Wait leaves a zombie until the process object is
-			// finalized — reap immediately so nothing lingers for wHawk
-			// to flag. Wait returns at once for already-dead children.
-			_ = p.Wait()
+	errs := make([]error, len(procs))
+	for i, p := range procs {
+		if p.Process == nil {
+			continue
 		}
+		// TERM first: a wrapper like `sudo fs_usage` relays the signal
+		// to its privileged child and both exit -- a SIGKILL'd sudo
+		// cannot relay, leaving the root child orphaned (a lone root
+		// fs_usage blocks every future trace and the monitor cannot
+		// kill it). KILL is only the escalation after a grace period.
+		_ = wtower.KillCmdGroup(p.Process, syscall.SIGTERM)
+		time.Sleep(300 * time.Millisecond)
+		_ = wtower.KillCmdGroup(p.Process, syscall.SIGKILL)
+		// Kill without Wait leaves a zombie until the process object is
+		// finalized — reap immediately so nothing lingers for wHawk
+		// to flag. Wait returns at once for already-dead children.
+		errs[i] = p.Wait()
 	}
+	return errs
+}
+
+// killProcs reaps every registered child, discarding the Wait results.
+// Stream loops that need the exit reason call reapProcs directly.
+func (b *BaseCollector) killProcs() {
+	_ = b.reapProcs()
 }

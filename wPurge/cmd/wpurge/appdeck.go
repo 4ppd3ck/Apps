@@ -54,9 +54,26 @@ type appDeckApp struct {
 // is a real error the caller must surface.
 var errAppDeckDown = errors.New("AppDeck is not running")
 
+func appDeckBaseURL() string {
+	if appDeckAPIBase != "http://127.0.0.1:9090" {
+		return strings.TrimRight(appDeckAPIBase, "/")
+	}
+	for _, env := range []string{"APPDECK_LAUNCHER_URL", "APPDECK_BUS_URL"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return strings.TrimRight(v, "/")
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(appDeckDataRoot(), "launcher.port")); err == nil {
+		if p := strings.TrimSpace(string(raw)); p != "" {
+			return "http://127.0.0.1:" + p
+		}
+	}
+	return appDeckAPIBase
+}
+
 func appDeckGet(path string, out any) error {
 	client := &http.Client{Timeout: 2500 * time.Millisecond}
-	resp, err := client.Get(appDeckAPIBase + path)
+	resp, err := client.Get(appDeckBaseURL() + path)
 	if err != nil {
 		return errAppDeckDown
 	}

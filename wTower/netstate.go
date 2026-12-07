@@ -66,7 +66,9 @@ type NetState struct {
 	updatedAt    float64
 	store        *Store
 	sessionStart float64
-	connBytes    map[string][2]int64 // best-effort per-connection counters
+	connBytes       map[string][2]int64        // best-effort per-connection counters
+	scopedRates     map[string]map[string]Rate // scope -> app -> Rate from per-socket deltas
+	lastConnBytesAt float64
 
 	// per-destination byte accounting: connBytes are cumulative per socket
 	// and vanish when the socket closes, so each counter sample is diffed
@@ -395,6 +397,9 @@ func (n *NetState) flushUsageDaily(namerOf func(string) string,
 	if err := n.store.AddUsageDaily(deltas); err != nil {
 		fmt.Printf("[network] usage rollup error: %v\n", err)
 	}
+	if err := n.store.AddTrafficBuckets(ts, destBatch); err != nil {
+		fmt.Printf("[network] traffic bucket error: %v\n", err)
+	}
 }
 
 // loopbackDestKey names a loopback destination after the service port: a
@@ -434,6 +439,12 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 	n.mu.Lock()
 	prev := n.connBytes
 	n.connBytes = counters
+	if counters == nil {
+		n.scopedRates = nil
+		n.lastConnBytesAt = 0
+		n.mu.Unlock()
+		return
+	}
 
 	appBySock := make(map[string]string, len(n.connections))
 	destBySock := make(map[string][2]string, len(n.connections)) // sock -> [scope, destination key]
@@ -475,6 +486,9 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 	if n.destPending == nil {
 		n.destPending = map[string][2]int64{}
 	}
+	dt := now - n.lastConnBytesAt
+	trackRates := n.lastConnBytesAt > 0 && dt > 0
+	scopedBytes := map[string]map[string][2]int64{}
 	for key, cur := range counters {
 		dIn, dOut := cur[0], cur[1]
 		if last, ok := prev[key]; ok {
@@ -500,12 +514,35 @@ func (n *NetState) UpdateConnBytes(counters map[string][2]int64) {
 			continue
 		}
 		scope, remote := dest[0], dest[1]
+		if trackRates {
+			byApp := scopedBytes[scope]
+			if byApp == nil {
+				byApp = map[string][2]int64{}
+				scopedBytes[scope] = byApp
+			}
+			curRate := byApp[app]
+			curRate[0] += dIn
+			curRate[1] += dOut
+			byApp[app] = curRate
+		}
 		dkey := app + "\x00" + scope + "\x00" + remote
 		d := n.destPending[dkey]
 		d[0] += dIn
 		d[1] += dOut
 		n.destPending[dkey] = d
 	}
+	if trackRates {
+		rates := make(map[string]map[string]Rate, len(scopedBytes))
+		for scope, byApp := range scopedBytes {
+			out := make(map[string]Rate, len(byApp))
+			for app, v := range byApp {
+				out[app] = Rate{In: float64(v[0]) / dt, Out: float64(v[1]) / dt}
+			}
+			rates[scope] = out
+		}
+		n.scopedRates = rates
+	}
+	n.lastConnBytesAt = now
 	// one due decision, taken before either flush resets lastDestFlush —
 	// computing it again after flushDest set lastDestFlush=now would starve
 	// flushApp on every interval
@@ -674,16 +711,32 @@ func (n *NetState) Snapshot() map[string]any {
 	for k, v := range n.connBytes {
 		connBytes[k] = v
 	}
+	scopedRates := make(map[string]map[string]Rate, len(n.scopedRates))
+	for scope, byApp := range n.scopedRates {
+		cp := make(map[string]Rate, len(byApp))
+		for app, r := range byApp {
+			cp[app] = r
+		}
+		scopedRates[scope] = cp
+	}
 	updatedAt := n.updatedAt
 	n.mu.Unlock()
 
 	appConnections := map[string]int{}
+	appConnectionsByScope := map[string]map[string]int{}
 	for _, conn := range conns {
 		app, ok := conn["app"].(string)
 		if !ok || app == "" {
 			app = "Unknown"
 		}
 		appConnections[app]++
+		scope := ClassifyIP(StrOf(conn["remote_ip"]))
+		byApp := appConnectionsByScope[scope]
+		if byApp == nil {
+			byApp = map[string]int{}
+			appConnectionsByScope[scope] = byApp
+		}
+		byApp[app]++
 	}
 
 	enriched := make([]map[string]any, 0, len(conns))
@@ -720,11 +773,13 @@ func (n *NetState) Snapshot() map[string]any {
 		enriched = append(enriched, row)
 	}
 	return map[string]any{
-		"connections":     enriched,
-		"app_rates":       rates,
-		"app_connections": appConnections,
-		"ifaces":          ifaces,
-		"history":         hist,
-		"updated_at":      updatedAt,
+		"connections":              enriched,
+		"app_rates":                rates,
+		"app_rates_by_scope":       scopedRates,
+		"app_connections":          appConnections,
+		"app_connections_by_scope": appConnectionsByScope,
+		"ifaces":                   ifaces,
+		"history":                  hist,
+		"updated_at":               updatedAt,
 	}
 }

@@ -30,6 +30,12 @@ func Now() float64 {
 	return float64(time.Now().UnixNano()) / 1e9
 }
 
+// IsElevated reports whether the process runs with elevated privileges
+// (euid 0 on unix, an admin token on Windows). The enforcer's direct/helper
+// mode switch keys off it; the energy collector's capability ladder uses it
+// to pick measured power sources (powermetrics, RAPL) over estimates.
+func IsElevated() bool { return isElevated() }
+
 // LocalDay renders an epoch timestamp as its local calendar day ("2026-11-06")
 // — the usage_daily rollup key. ISO dates sort lexicographically, so the
 // store's day-range queries compare the strings directly.

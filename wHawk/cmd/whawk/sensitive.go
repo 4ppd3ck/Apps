@@ -24,11 +24,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -36,6 +39,7 @@ const (
 	KindMicrophone      = "microphone"
 	KindPasswordManager = "password_manager"
 	KindSensitiveFile   = "sensitive_file"
+	KindWatched         = "watched" // under a watch_paths entry — alerts on its own
 	MaxRecentUseSeconds = 2 * 60 * 60
 )
 
@@ -50,6 +54,10 @@ type SensitiveAccess struct {
 	Live     bool    `json:"live"` // held / in use at scan time
 	LastUsed float64 `json:"last_used,omitempty"`
 	Denied   bool    `json:"denied,omitempty"` // attempting while the OS refuses
+	// Exe is the executable the process was loaded from, where the scan
+	// can see it (its app bundle on macOS, /proc/<pid>/exe on Linux) — the
+	// proof behind the own-data exemption in exemptHolder.
+	Exe string `json:"exe,omitempty"`
 }
 
 // SensitiveSnapshot is the latest scan result, served at /api/sensitive.
@@ -137,13 +145,140 @@ func classifySensitivePath(path string, rules *Rules) (kind, note string) {
 	case strings.HasPrefix(ls, "/dev/dsp") || strings.HasPrefix(ls, "/dev/audio"):
 		return KindMicrophone, "OSS audio capture device open"
 	}
-	if StrHasAny(path, rules.PasswordManagerPaths) {
+	data := dataPath(path)
+	if StrHasAny(data, rules.PasswordManagerPaths) {
 		return KindPasswordManager, "password-manager data/store"
 	}
-	if StrHasAny(path, rules.SensitivePaths) {
+	// a path the user named outranks the generic list: it alerts with or
+	// without a connection, so it must not land in the list-only bucket
+	if i := watchedIndex(path, rules); i >= 0 {
+		return KindWatched, "inside watch_paths entry " + watchDisplay(rules, i)
+	}
+	if StrHasAny(data, rules.SensitivePaths) {
 		return KindSensitiveFile, "matches sensitive_paths rules"
 	}
 	return "", ""
+}
+
+// watchedIndex is the position in the watch list of the entry covering the
+// path — the entry itself or anything inside it — or -1. The path arrives
+// in any case and with either separator; normWatch makes it comparable.
+func watchedIndex(path string, rules *Rules) int {
+	low := normWatch(path)
+	for i, f := range rules.watchForms() {
+		if low == f.match || strings.HasPrefix(low, f.match+"/") {
+			return i
+		}
+	}
+	return -1
+}
+
+// watchedRule reports whether wTower's file event path is under a
+// watch_paths entry (the event path arrives as the monitor spelled it).
+func watchedRule(path string, rules *Rules) bool {
+	return path != "" && watchedIndex(path, rules) >= 0
+}
+
+// watchDisplay names a watch entry the way the user typed it.
+func watchDisplay(rules *Rules, i int) string {
+	return rules.watchForms()[i].display
+}
+
+// appBundleExts: a path component carrying one of these is an installed
+// app's bundle — its code and resources, never user data.
+var appBundleExts = []string{".app", ".appex", ".xpc", ".framework", ".bundle",
+	".plugin", ".systemextension", ".prefPane", ".service"}
+
+// dataPath blanks the parts that name an installed app or a system data
+// stream instead of user data, and returns what is left in lower case:
+// everything inside a bundle (Passwords.app/…, its executable included),
+// Apple's app-named sandbox containers (com.apple.X), and dotted
+// Title.Case.Name stream folders (macOS Biome's
+// WalletPaymentsCommerce.FoundIn.OrderEmail — the "wallet" in there names a
+// stream, not a wallet). The broad needles ("password", "credential",
+// "wallet"…) are for data stores, and a needle that only hits such a name
+// never was one: helpd holding a localisation table inside Passwords.app is
+// not reading passwords. Only container directories are blanked:
+// com.apple.Safari.binarycookies is a data file named after its app, and
+// other vendors' containers (com.bitwarden.desktop) really are the store.
+func dataPath(path string) string {
+	parts := strings.Split(path, "/")
+	for i := 1; i < len(parts); i++ {
+		low := strings.ToLower(parts[i])
+		if hasBundleExt(low) {
+			return strings.Join(parts[:i], "/") + "/_"
+		}
+		if i < len(parts)-1 && (strings.HasPrefix(low, "com.apple.") || isStreamName(parts[i])) {
+			parts[i] = "_"
+		}
+	}
+	// an identifier-named resource file is the app's own: the "Password" in
+	// com.apple.Safari.PasswordBreachAgent.plist names the agent, not a store
+	// (a data file keeps matching — com.apple.Safari.binarycookies ends in
+	// its type, and that is where the needle is)
+	if last := parts[len(parts)-1]; isIdentResource(last) {
+		parts[len(parts)-1] = "_"
+	}
+	return strings.ToLower(strings.Join(parts, "/"))
+}
+
+// identVendors are the leading labels a reverse-DNS identifier starts with;
+// a bare team id (ten letters and digits) is the App Store form.
+var identVendors = map[string]bool{
+	"com": true, "org": true, "net": true, "io": true, "dev": true,
+	"app": true, "co": true, "me": true,
+}
+
+// identResources are the file types an app ships or keeps under its own
+// identifier — preferences and resources, never a store.
+var identResources = map[string]bool{
+	"plist": true, "strings": true, "loctable": true, "nib": true,
+}
+
+// isIdentResource reports whether a file name is a reverse-DNS identifier
+// plus a resource type (com.apple.Safari.PasswordBreachAgent.plist).
+func isIdentResource(name string) bool {
+	labels := strings.Split(strings.ToLower(name), ".")
+	if len(labels) < 3 || !identResources[labels[len(labels)-1]] {
+		return false
+	}
+	first := labels[0]
+	team := len(first) == 10
+	for _, r := range first {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			team = false
+		}
+	}
+	return identVendors[first] || team
+}
+
+// streamLabel is one TitleCase word of a dotted stream name.
+var streamLabel = regexp.MustCompile(`^[A-Z][A-Za-z0-9]+$`)
+
+// isStreamName reports whether a directory component is a dotted
+// Title.Case.Name identifier — the shape of a system data stream (Biome's
+// WalletPaymentsCommerce.FoundIn.OrderEmail). A person's folder is not
+// spelled that way: my.passwords.backup stays a folder.
+func isStreamName(comp string) bool {
+	labels := strings.Split(comp, ".")
+	if len(labels) < 3 {
+		return false
+	}
+	for _, l := range labels {
+		if !streamLabel.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasBundleExt(comp string) bool {
+	for _, ext := range appBundleExts {
+		if strings.HasSuffix(comp, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // managerProcessTokens: process names that legitimately hold password-manager
@@ -159,14 +294,175 @@ var managerProcessTokens = []string{
 // noiseProcessTokens: system services that read everything on disk by design
 // (indexers, backup daemons). They are listed in the snapshot but never
 // alerted — their access to password stores is not suspicious on its own.
+// noiseProcessTokens: system services that read everything on disk by design
+// (indexers, backup daemons), on every platform wHawk runs on. They are
+// listed in the snapshot but never alerted — their access to password
+// stores is not suspicious on its own.
 var noiseProcessTokens = []string{
-	"mds", "mdworker", "mds_stores", "fseventsd", "spotlight",
-	"backupd", "tmhelper", "time machine", "carboncopycloner",
-	"chronosync", "restic", "borg", "rsync", "sentinel", "spotlightd",
+	// macOS: Spotlight and Time Machine
+	"mds", "mdworker", "mds_stores", "fseventsd", "spotlight", "spotlightd",
+	"backupd", "tmhelper", "time machine", "carboncopycloner", "chronosync",
+	// Windows: Windows Search and Defender pass over every file
+	"searchindexer", "searchprotocolhost", "searchfilterhost", "msmpeng",
+	"vssvc", "wbengine",
+	// Linux desktops: GNOME Tracker, KDE Baloo, the locate databases
+	"tracker-miner", "tracker-extract", "baloo_file",
+	"updatedb", "mlocate", "plocate",
+	// backup tools that run on any system
+	"restic", "borg", "rsync", "duplicity", "kopia", "timeshift", "vorta",
+	"backintime", "sentinel",
 }
 
 func isManagerProcess(name string) bool { return StrHasAny(name, managerProcessTokens) }
 func isNoiseProcess(name string) bool   { return StrHasAny(name, noiseProcessTokens) }
+
+// exemptHolder reports whether a file/credential row belongs to a process
+// that is allowed to hold such data: the password manager family (for
+// password-store rows), indexers/backup services, quiet apps, an app
+// touching its own data folder, or a system service on the data tree it
+// exists to serve. These rows stay listed in Live Access and never alert on
+// their own.
+func exemptHolder(a SensitiveAccess, rules *Rules) bool {
+	if rules == nil {
+		return false
+	}
+	switch a.Kind {
+	case KindPasswordManager:
+		if isManagerProcess(a.App) {
+			return true
+		}
+	case KindSensitiveFile:
+	default:
+		return false
+	}
+	return isNoiseProcess(a.App) || StrHasAny(a.App, rules.QuietApps) || ownAppData(a, rules) ||
+		serviceOwnData(a)
+}
+
+// serviceOwners pairs a system service's executable with the data tree it
+// exists to serve: amsaccountsd holds the Apple Media Services cookies open
+// all day — that is its job, not theft. The test is on where the executable
+// was loaded from, never on the process name, so anything merely calling
+// itself amsaccountsd gains nothing.
+var serviceOwners = []struct{ exe, tree string }{
+	{"/system/library/privateframeworks/applemediaservices.framework/", "/library/applemediaservices/"},
+}
+
+// serviceOwnData reports whether a row is one of those services on its own
+// data tree: the executable from its place in the system (a prefix), the
+// file inside the tree wherever the home folder puts it (a path segment).
+func serviceOwnData(a SensitiveAccess) bool {
+	exe, tree := strings.ToLower(a.Exe), strings.ToLower(a.Target)
+	for _, o := range serviceOwners {
+		if strings.HasPrefix(exe, o.exe) && strings.Contains(tree, o.tree) {
+			return true
+		}
+	}
+	return false
+}
+
+// appDataRoots: the per-user trees that hold one folder per installed app.
+// Only a folder directly under one of them can be an app's own data folder
+// (Documents/Slack/credentials.json is somebody's file).
+var appDataRoots = []string{
+	"/library/application support/", "/library/containers/", "/library/group containers/",
+	"/library/httpstorages/", "/library/webkit/",
+	"/.config/", "/.local/share/", "/.var/app/",
+}
+
+// ownAppData reports whether a sensitive row is an app touching its own
+// data folder: /Users/x/Library/Application Support/ZCode/session/Cookies
+// held by a process loaded from ZCode.app. Chromium-based apps (Electron
+// editors, chat clients, agent tools…) keep a Cookies / "Login Data" store
+// of their own open the whole time they run, and the sensitive-path needles
+// match it by design — like browsers (quiet_apps) they are listed, never
+// alerted for it. The app is identified by the bundle its executable was
+// loaded from, never by the process name, so a process calling itself
+// "ZCode Helper" gains nothing: the exemption only ever covers files under
+// that app's own folder, and a folder that is itself a sensitive path
+// (~/.ssh) never counts.
+func ownAppData(a SensitiveAccess, rules *Rules) bool {
+	names := identityNames(a.Exe)
+	if len(names) == 0 {
+		return false
+	}
+	needles := rules.SensitivePaths
+	if a.Kind == KindPasswordManager {
+		needles = rules.PasswordManagerPaths
+	}
+	parts := strings.Split(a.Target, "/")
+	home, _ := os.UserHomeDir()
+	for i := 1; i+1 < len(parts); i++ { // folders only — never the file itself
+		raw := strings.ToLower(parts[i])
+		dir := strings.ToLower("/" + strings.Join(parts[1:i], "/") + "/")
+		d := raw
+		if dir == strings.ToLower(home)+"/" && strings.HasPrefix(d, ".") {
+			d = d[1:] // ~/.zcode: an app's own dot-folder in the home directory
+		} else if !slices.ContainsFunc(appDataRoots, func(r string) bool { return strings.HasSuffix(dir, r) }) {
+			continue
+		}
+		if StrHasAny(raw, needles) {
+			continue // the folder is the sensitive thing itself, not an app folder around it
+		}
+		forms := []string{normName(d)}
+		if labels := strings.Split(d, "."); len(labels) > 1 {
+			// reverse-DNS container: the app is its tail (com.apple.Safari)
+			forms = append(forms, normName(labels[len(labels)-1]),
+				normName(strings.Join(labels[len(labels)-2:], ".")))
+		}
+		if i+2 < len(parts) {
+			forms = append(forms, normName(d+"/"+parts[i+1])) // vendor/product: Google/Chrome
+		}
+		named := slices.ContainsFunc(forms, func(f string) bool { return f != "" && slices.Contains(names, f) })
+		if named && StrHasAny(strings.ToLower(strings.Join(parts[i+1:], "/")), needles) {
+			return true // sensitive because of what sits inside the app's own folder
+		}
+	}
+	return false
+}
+
+// normName is the spelling-proof form names are compared in — lower case,
+// letters and digits only, so "Brave Browser" meets "Brave-Browser".
+func normName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}
+
+// identityNames is what an executable's path says its app is called: the
+// bundle names on macOS (…/ZCode.app/Contents/Frameworks/ZCode Helper.app/
+// Contents/MacOS/ZCode Helper → "zcode"); elsewhere a program installed in
+// a folder of its own name (/opt/Slack/slack → "slack"). Anything else — a
+// loose binary in /tmp, in bin or libexec — has no identity, so it never
+// earns the own-data exemption.
+func identityNames(exe string) []string {
+	if exe == "" {
+		return nil
+	}
+	names := []string{}
+	for _, c := range strings.Split(filepath.ToSlash(exe), "/") {
+		for _, ext := range appBundleExts {
+			if strings.HasSuffix(strings.ToLower(c), ext) {
+				names = append(names, normName(c[:len(c)-len(ext)]))
+				break
+			}
+		}
+	}
+	if len(names) > 0 || runtime.GOOS == "darwin" {
+		return names // on macOS an app is its bundle; a loose executable is nobody
+	}
+	base := filepath.Base(exe)
+	if ext := filepath.Ext(base); ext != "" {
+		base = strings.TrimSuffix(base, ext)
+	}
+	if normName(filepath.Base(filepath.Dir(exe))) == normName(base) {
+		return []string{normName(base)}
+	}
+	return nil
+}
 
 // ------------------------------------------------------------- linux ----
 
@@ -190,6 +486,7 @@ func scanProcFDs(snap *SensitiveSnapshot, rules *Rules) {
 			continue
 		}
 		name := procComm(pid)
+		exe := ""
 		for _, fd := range fds {
 			target, err := os.Readlink(filepath.Join("/proc", e.Name(), "fd", fd.Name()))
 			if err != nil {
@@ -199,9 +496,12 @@ func scanProcFDs(snap *SensitiveSnapshot, rules *Rules) {
 			if kind == "" {
 				continue
 			}
+			if exe == "" {
+				exe, _ = os.Readlink(filepath.Join("/proc", e.Name(), "exe"))
+			}
 			snap.Access = append(snap.Access, SensitiveAccess{
 				App: name, Pid: pid, Kind: kind, Target: target,
-				Detail: note, Source: "/proc fd scan", Live: true,
+				Detail: note, Source: "/proc fd scan", Live: true, Exe: exe,
 			})
 		}
 	}
@@ -225,16 +525,24 @@ func procComm(pid int) string {
 
 // ------------------------------------------------------------- darwin ----
 
-// scanLsofSensitive parses `lsof -F pcn` blocks. Returns false when lsof
+// scanLsofSensitive parses `lsof -F pcfn` blocks. Returns false when lsof
 // itself failed (caller decides on the fstat fallback — BSD).
 func scanLsofSensitive(snap *SensitiveSnapshot, rules *Rules) bool {
-	out, err := RunOut(20*time.Second, "lsof", "+c", "0", "-w", "-n", "-F", "pcn")
+	out, err := RunOut(20*time.Second, "lsof", "+c", "0", "-w", "-n", "-F", "pcfn")
 	if err != nil {
 		snap.Unavailable = "sensitive-access scan unavailable: lsof failed: " + FmtErr(err)
 		return false
 	}
-	pid, cmd := 0, ""
-	self := os.Getpid()
+	parseLsofSensitive(out, snap, rules, os.Getpid())
+	return true
+}
+
+// parseLsofSensitive walks `lsof -F pcfn` output: p/c name the process, f
+// the descriptor, n the file. A process's first txt row is its executable
+// and is remembered as the Exe of its rows.
+func parseLsofSensitive(out string, snap *SensitiveSnapshot, rules *Rules, self int) {
+	pid, cmd, fd := 0, "", ""
+	exe := map[int]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if len(line) < 2 {
 			continue
@@ -243,11 +551,19 @@ func scanLsofSensitive(snap *SensitiveSnapshot, rules *Rules) bool {
 		switch tag {
 		case 'p':
 			pid, _ = strconv.Atoi(val)
+			fd = ""
 		case 'c':
 			cmd = val
+		case 'f':
+			fd = val
 		case 'n':
 			if pid == self {
 				continue
+			}
+			if fd == "txt" {
+				if _, seen := exe[pid]; !seen {
+					exe[pid] = val // lsof lists the executable first, its libraries after
+				}
 			}
 			kind, note := classifySensitivePath(val, rules)
 			if kind == "" || cmd == "" {
@@ -255,11 +571,10 @@ func scanLsofSensitive(snap *SensitiveSnapshot, rules *Rules) bool {
 			}
 			snap.Access = append(snap.Access, SensitiveAccess{
 				App: cmd, Pid: pid, Kind: kind, Target: val,
-				Detail: note, Source: "lsof", Live: true,
+				Detail: note, Source: "lsof", Live: true, Exe: exe[pid],
 			})
 		}
 	}
-	return true
 }
 
 // scanTCCLastUse turns TCC last_used_time for camera/microphone into
@@ -618,7 +933,11 @@ func dedupeAccess(in []SensitiveAccess) []SensitiveAccess {
 //   - sensitive files open → listed only (no alert); high with the exfil
 //     fingerprint when the same app holds a public connection
 //   - quiet_apps (browsers, updaters) keep file/credential findings
-//     list-only — their profile data matches the path rules by design
+//     list-only — their profile data matches the path rules by design —
+//     and so does an app touching its own data folder (exemptHolder)
+//   - watch_paths is the user's own list: any application holding one
+//     open alerts at high, connection or not (indexers/backup services
+//     never do); wTower's file events for them raise the same alert
 func sensitiveFindings(rules *Rules, snap SensitiveSnapshot,
 	conns []MonitorConn, now float64, intel *Intel) []Finding {
 
@@ -638,7 +957,6 @@ func sensitiveFindings(rules *Rules, snap SensitiveSnapshot,
 			connsByApp[strings.ToLower(c.App)] = append(connsByApp[strings.ToLower(c.App)], c)
 		}
 	}
-	quiet := func(app string) bool { return StrHasAny(app, rules.QuietApps) }
 
 	for _, a := range snap.Access {
 		lapp := strings.ToLower(a.App)
@@ -742,7 +1060,7 @@ func sensitiveFindings(rules *Rules, snap SensitiveSnapshot,
 			if !a.Live {
 				continue
 			}
-			if isManagerProcess(a.App) || isNoiseProcess(a.App) || quiet(a.App) {
+			if exemptHolder(a, rules) {
 				continue // legitimate holder — snapshot lists it, no alert
 			}
 			f := Finding{
@@ -766,8 +1084,24 @@ func sensitiveFindings(rules *Rules, snap SensitiveSnapshot,
 			}
 			findings = append(findings, f)
 
+		case KindWatched:
+			// the user asked to be told: every application counts here, the
+			// path's own app and quiet apps included — only the services
+			// that read everything on disk are left out
+			if !a.Live || isNoiseProcess(a.App) {
+				continue
+			}
+			findings = append(findings, watchedFinding(a.App, a.Target,
+				fmt.Sprintf("pid %d has it open (%s) — a path on your watched "+
+					"list. If this is not an app you expected to touch it, "+
+					"investigate.", a.Pid, a.Source),
+				map[string]any{
+					"app": a.App, "pid": a.Pid, "path": a.Target,
+					"exe": a.Exe, "source": a.Source,
+				}))
+
 		case KindSensitiveFile:
-			if !a.Live || quiet(a.App) || isNoiseProcess(a.App) {
+			if !a.Live || exemptHolder(a, rules) {
 				continue // listed in the Live Access tab, not alerted alone
 			}
 			if len(cs) > 0 {
@@ -801,4 +1135,101 @@ func sensitiveFindings(rules *Rules, snap SensitiveSnapshot,
 		}
 	}
 	return findings
+}
+
+// watchedFinding is one application touching one watch_paths entry. Both
+// sources — the held-open scan above and wTower's file events below — stamp
+// the same fingerprint, so one access is one alert whichever saw it.
+func watchedFinding(app, path, detail string, ev map[string]any) Finding {
+	return Finding{
+		Check: "watched_path", Severity: SevHigh,
+		Title:  fmt.Sprintf("%s is accessing a watched path: %s", app, path),
+		Detail: detail, Evidence: ev,
+		Fingerprint: FingerprintOf("watched", strings.ToLower(app)+"|"+strings.ToLower(path)),
+	}
+}
+
+// watchVerbs turns wTower's file-event kinds into the sentence a person
+// reads ("open", "create", "write", "move", "delete"). The kinds differ a
+// little by platform: auditd on Linux and the Windows watcher report
+// writes, fs_usage on macOS does not.
+var watchVerbs = map[string]string{
+	"file_open": "open", "file_create": "create", "file_write": "write",
+	"file_move": "move", "file_delete": "delete",
+}
+
+// The stand-in names wTower's file watcher gives an event when it cannot
+// see the program — its Windows modes, which either list a file as held
+// open under a user account only (openfiles) or see a path change with no
+// process at all (FileSystemWatcher). An alert on such an event must say
+// the program is unknown; the stand-in must not read as the culprit.
+const (
+	wtowerOpenStandin = "(open)"
+	wtowerFswStandin  = "FileSystemWatcher (attribution unavailable)"
+)
+
+// unattributedFinding is a watched-path event with no program behind it.
+// It still alerts — a watched path means "tell me about any access" — but
+// says plainly that the program is unknown and what would name it. No app
+// in the evidence: there is no name here to exclude or block by.
+func unattributedFinding(e MonitorEvent, path, verb string) Finding {
+	phrase, ok := map[string]string{
+		"open": "opened", "create": "created", "write": "written to",
+		"move": "moved or renamed", "delete": "deleted",
+	}[verb]
+	if !ok {
+		phrase = "changed"
+	}
+	detail := fmt.Sprintf("wTower's file watcher saw this path %s, but it is running without "+
+		"per-process attribution, so it cannot say which program did it. To name it, run "+
+		"wTower as Administrator with \"openfiles /local on\" enabled. If this change is "+
+		"not yours, investigate.", phrase)
+	if strings.TrimSpace(FmtAny(e.App)) == wtowerOpenStandin {
+		detail = fmt.Sprintf("wTower's file watcher sees this path held open under the user account "+
+			"%s, but its openfiles listing gives the user, not the program. If this is not an "+
+			"app you expected to touch it, investigate.", strings.TrimSpace(FmtAny(e.User)))
+	}
+	return Finding{
+		Check: "watched_path", Severity: SevHigh,
+		Title:  "An unidentified program is accessing a watched path: " + path,
+		Detail: detail,
+		Evidence: map[string]any{
+			"app": "", "user": e.User, "path": path, "action": verb, "attribution": "none",
+			"ts": e.Ts, "source": "wTower",
+		},
+		Fingerprint: FingerprintOf("watched", "unidentified|"+normWatch(path)),
+	}
+}
+
+// watchedEventFindings raises a watch_paths event from wTower's file
+// watcher: it sees an open even when the file is closed again before the
+// next held-open scan — the one source that catches a key read that takes
+// a few milliseconds — and names the process where the monitor can. Only
+// file events count, and the monitor only traces the folders in its own
+// watched list, so a watch_paths entry outside those is covered by the
+// held-open scan alone (where the platform has one: Windows does not).
+func watchedEventFindings(e MonitorEvent, rules *Rules) []Finding {
+	if e.Category != "file" || e.Path == nil {
+		return nil
+	}
+	path := strings.TrimSpace(FmtAny(e.Path))
+	app := strings.TrimSpace(FmtAny(e.App))
+	if !watchedRule(path, rules) || app == "" || isNoiseProcess(app) {
+		return nil
+	}
+	verb, ok := watchVerbs[strings.ToLower(strings.TrimSpace(FmtAny(e.Kind)))]
+	if !ok {
+		verb = "touch"
+	}
+	if app == wtowerOpenStandin || app == wtowerFswStandin {
+		return []Finding{unattributedFinding(e, path, verb)}
+	}
+	return []Finding{watchedFinding(app, path,
+		fmt.Sprintf("wTower's file watcher saw it %s this path (pid %d) — "+
+			"one you asked to be told about. If this is not an app you "+
+			"expected to touch it, investigate.", verb, AnyInt(e.Pid)),
+		map[string]any{
+			"app": app, "pid": e.Pid, "path": path, "action": verb,
+			"ts": e.Ts, "source": "wTower",
+		})}
 }

@@ -9,7 +9,7 @@ const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const CAT_ICON = { Caches: '🗃️', Development: '🛠️', Logs: '📜', System: '⚙️', Trash: '🗑️', Downloads: '📥', Docker: '🐳', AI: '🤖', Custom: '📁' };
 const OS_NAME = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' };
 let report = null;
-let info = null; // /api/info payload — the disk stat in the stats grid reads it
+let info = null; // /api/info payload — the header line and the summary panel's composition bar read its disk figures
 const selected = new Set();
 let tab = localStorage.getItem('wpurge.tab') || 'buildup';
 let pollTimer = null;
@@ -210,26 +210,49 @@ async function revealPath(path) {
 
 /* ---------- Buildup: scanning (background job + polling) ---------- */
 
+// renderMachine writes the header block from the cached /api/info payload:
+// the machine line on top, then disk free/used and the rules/version line.
+function renderMachine() {
+  const osName = OS_NAME[info.os] || info.os;
+  const bits = [info.osVersion ? `${osName} · ${info.osVersion}` : osName, info.archLabel].filter(Boolean);
+  // A known total means the disk was measured — and 0 free on a measured
+  // disk is a full one, exactly the line worth showing, not hiding.
+  if (info.diskTotalBytes) {
+    const free = info.diskFreeBytes || 0;
+    const pct = Math.max(0, Math.min(100, Math.round((1 - free / info.diskTotalBytes) * 100)));
+    bits.push(`${fmtBytes(free)} free of ${fmtBytes(info.diskTotalBytes)} (${pct}% used)`);
+  }
+  $('#machine').textContent = `${bits.join(' · ')}\n${info.rulesActive} active rules · ${info.rulesSigned ? 'rules signed' : 'rules unsigned'} · v${info.version}`;
+}
+
+// refreshDisk re-reads /api/info with every scan, so the free-space
+// figures follow the disk since the page loaded (emptying the Trash frees
+// space, and a scan follows it). The scan's own render may draw the panel
+// before or after this answers, so an already-drawn bar is patched here.
+async function refreshDisk() {
+  try {
+    info = await api('/api/info');
+  } catch (e) { return; } // best-effort: the previous figures stay up
+  renderMachine();
+  const disk = $('#sumDisk');
+  if (disk) {
+    disk.innerHTML = compBarHTML();
+    disk.hidden = !disk.innerHTML;
+  }
+}
+
 async function init() {
   info = null;
   try {
     info = await api('/api/info');
-    const osName = OS_NAME[info.os] || info.os;
-    const bits = [info.osVersion ? `${osName} · ${info.osVersion}` : osName, info.archLabel].filter(Boolean);
-    if (info.diskFreeBytes && info.diskTotalBytes) {
-      const pct = Math.max(0, Math.min(100, Math.round((1 - info.diskFreeBytes / info.diskTotalBytes) * 100)));
-      bits.push(`${fmtBytes(info.diskFreeBytes)} free of ${fmtBytes(info.diskTotalBytes)} (${pct}% used)`);
-    } else if (info.diskFreeBytes) {
-      bits.push(fmtBytes(info.diskFreeBytes) + ' free');
-    }
-    $('#machine').textContent = `${bits.join(' · ')}\n${info.rulesActive} active rules · ${info.rulesSigned ? 'rules signed' : 'rules unsigned'} · v${info.version}`;
+    renderMachine();
     const rulesNames = `wpurge-${info.os}-rules.json + wpurge-${info.os}-extra-rules.json`;
     $('#rulesFileNote').textContent = `rules/${rulesNames}`;
     $('#trustRulesFiles').textContent = `rules/${rulesNames}`;
     if (info.os === 'windows') {
-      $('#startupNote').textContent = 'These are Windows autostart entries: your user Run key (HKCU\\…\\Run) and the Startup folder. Deactivating a Run-key entry stores its value and removes it (reversible via Activate); Startup-folder items are renamed. Machine-wide HKLM entries are read-only — they need an administrator.';
+      $('#startupNote').textContent = 'These are Windows autostart entries: your user Run key (HKCU\\…\\Run) and the Startup folder. Deactivating a Run-key entry stores its value and removes it (reversible via Activate); Startup-folder items are renamed. 📂 shows a Startup-folder shortcut in Explorer; Delete moves it to the Trash (restorable) without touching the program it starts. Machine-wide HKLM entries are read-only — they need an administrator.';
     } else if (info.os === 'linux') {
-      $('#startupNote').textContent = 'These are XDG autostart entries — programs your desktop starts when you log in (~/.config/autostart/*.desktop). Deactivating renames the entry to .desktop.disabled (reversible, no admin needed); activating restores it. System-wide entries in /etc/xdg/autostart are read-only: they need an administrator.';
+      $('#startupNote').textContent = 'These are XDG autostart entries — programs your desktop starts when you log in (~/.config/autostart/*.desktop). Deactivating renames the entry to .desktop.disabled (reversible, no admin needed); activating restores it. 📂 shows the entry in your file manager; Delete moves it to the Trash (restorable) without touching the program it starts. System-wide entries in /etc/xdg/autostart are read-only: they need an administrator.';
     }
     $('#trustJournal').textContent = info.os === 'windows'
       ? info.home + '\\.wpurge\\journal.json'
@@ -259,6 +282,7 @@ function scan() {
   $('#buildupFilter').value = '';
   $('#scanBtn').disabled = true;
   if (pollTimer) clearInterval(pollTimer);
+  refreshDisk();
   api('/api/scan', {})
     .then(() => { pollTimer = setInterval(pollScan, 350); pollScan(); })
     .catch(e => { showError('Scan failed: ' + e.message); $('#scanBtn').disabled = false; });
@@ -384,6 +408,40 @@ function setAllVGroups(open) {
   document.querySelectorAll('details[data-vgroup]').forEach(d => { d.open = open; });
 }
 
+// compBarHTML is the summary panel's composition bar: what wPurge can
+// reclaim, split by verdict (rebuilds / re-downloads / review), plus the
+// disk's remaining free space as the fourth segment — buildup shown next
+// to the room cleaning it would free. Segments are shares of the bar's own
+// whole (reclaimable + free): the disk's remaining "in use, keep" space is
+// left out, because at full-disk scale it dwarfs the buildup and left every
+// useful segment a sliver; the header line carries the free-of-total
+// context instead.
+function compBarHTML() {
+  if (!report) return '';
+  const free = info && info.diskFreeBytes ? info.diskFreeBytes : 0;
+  const segs = [];
+  if (report.rebuildBytes > 0) segs.push({ cls: 'seg-rebuild', label: 'Rebuilds locally', bytes: report.rebuildBytes });
+  if (report.downloadBytes > 0) segs.push({ cls: 'seg-download', label: 'Re-downloads', bytes: report.downloadBytes });
+  if (report.reviewBytes > 0) segs.push({ cls: 'seg-review', label: 'Review only', bytes: report.reviewBytes });
+  const classified = segs.reduce((n, s) => n + s.bytes, 0);
+  if (!classified) return '';
+  if (free > 0) segs.push({ cls: 'seg-free', label: 'Free space', bytes: free });
+  const barTotal = classified + free;
+  const shareOf = b => b * 100 / barTotal;
+  const basis = free > 0 ? 'reclaimable + free' : 'reclaimable';
+  const intro = free > 0
+    ? `Reclaimable ${fmtBytes(classified)} + ${fmtBytes(free)} free: `
+    : `Reclaimable ${fmtBytes(classified)}: `;
+  return `
+    <div class="diskbar" role="img"
+         aria-label="${intro}${segs.map(s => `${s.label} ${fmtBytes(s.bytes)}`).join(', ')}">
+      ${segs.map(s => `<span class="${s.cls}" style="width:${shareOf(s.bytes)}%" title="${s.label} · ${fmtBytes(s.bytes)} (${shareOf(s.bytes).toFixed(0)}% of ${basis})"></span>`).join('')}
+    </div>
+    <div class="legend">
+      ${segs.map(s => `<span class="li"><i class="dot ${s.cls}"></i>${esc(s.label)} ${fmtBytes(s.bytes)}</span>`).join('')}
+    </div>`;
+}
+
 function render() {
   const isForeign = r => r.status === 'unavailable' && (r.reason || '').includes('different OS/arch');
   const ok = report.rules.filter(r => r.status === 'ok' || r.status === 'command');
@@ -393,26 +451,10 @@ function render() {
   // Rules for another OS are config, not skips — keep them out of the UI.
   const others = report.rules.filter(r => r.status !== 'ok' && r.status !== 'command' && r.status !== 'blocked' && !isForeign(r));
 
-  // One summary panel: the composition bar shows ONLY what wPurge can
-  // reclaim, split by verdict (rebuilds / re-downloads / review). The
-  // disk's remaining "other used" space dwarfs the actionable share —
-  // rendering it made every useful segment a sliver; the free/used
-  // numbers already live in the header line.
-  const segs = [];
-  if (report.rebuildBytes > 0) segs.push({ cls: 'seg-rebuild', label: 'Rebuilds locally', bytes: report.rebuildBytes });
-  if (report.downloadBytes > 0) segs.push({ cls: 'seg-download', label: 'Re-downloads', bytes: report.downloadBytes });
-  if (report.reviewBytes > 0) segs.push({ cls: 'seg-review', label: 'Review only', bytes: report.reviewBytes });
-  const classified = segs.reduce((n, s) => n + s.bytes, 0);
-  const shareOf = b => classified ? (b * 100 / classified) : 0;
-
-  const compbar = classified ? `
-    <div class="diskbar" role="img"
-         aria-label="Reclaimable ${fmtBytes(classified)}: ${segs.map(s => `${s.label} ${fmtBytes(s.bytes)}`).join(', ')}">
-      ${segs.map(s => `<span class="${s.cls}" style="width:${shareOf(s.bytes)}%" title="${s.label} · ${fmtBytes(s.bytes)} (${shareOf(s.bytes).toFixed(0)}% of reclaimable)"></span>`).join('')}
-    </div>
-    <div class="legend">
-      ${segs.map(s => `<span class="li"><i class="dot ${s.cls}"></i>${esc(s.label)} ${fmtBytes(s.bytes)}</span>`).join('')}
-    </div>` : '';
+  // One summary panel: the composition bar on top (compBarHTML — verdict
+  // segments plus the disk's free space), the reclaimable hero line, then
+  // the two selectable verdict buttons.
+  const compbar = compBarHTML();
 
   const vbtn = (g, icon, title, sub, bytes) => bytes > 0 ? `
     <button class="vbtn" data-stat-group="${g}" title="Click to select everything in this group">
@@ -424,7 +466,7 @@ function render() {
 
   $('#stats').hidden = false;
   $('#stats').innerHTML = `<div class="sumpanel">
-    ${compbar ? `<div class="sum-disk">${compbar}</div>` : ''}
+    ${compbar ? `<div class="sum-disk" id="sumDisk">${compbar}</div>` : ''}
     <div class="sumhero">
       <span class="v">${fmtBytes(report.totalBytes)}</span>
       <span class="k">reclaimable · ${report.totalFiles.toLocaleString()} files · ${report.rules.filter(r => r.status === 'ok').length} rules with buildup</span>
@@ -692,7 +734,7 @@ async function loadJournalCount() {
       ? j.entries.slice().reverse().map(e => `
       <div class="entry">
         <div class="meta">
-          <span>${esc(e.at.replace('T', ' ').replace('Z', ' UTC'))}</span>
+          <span>${esc((e.at || '').replace('T', ' ').replace('Z', ' UTC'))}</span>
           <span class="pill">${esc(e.action || 'clean')}${e.name ? ' · ' + esc(e.name) : ''}</span>
           <span>${e.restored ? '↩️ restored' : ''}</span>
           ${e.action === 'clean' && e.complete === false ? '<span class="chip review" title="The app was interrupted mid-clean — everything recorded here has already moved and is still restorable.">interrupted — still restorable</span>' : ''}
@@ -703,14 +745,18 @@ async function loadJournalCount() {
       </div>`).join('')
       : '<p class="muted">Nothing yet — wPurge hasn’t changed anything on this machine. Every clean lands here first, restorable.</p>';
     document.querySelectorAll('[data-restore]').forEach(b =>
-      b.addEventListener('click', async () => {
-        try {
-          const r = await api('/api/restore', { id: b.dataset.restore });
-          toast(`Restored ${r.restored} files (${r.skipped} skipped, ${r.failed} failed)`, r.failed > 0);
-          loadJournalCount();
-        } catch (e) { toast(e.message, true); }
-      }));
+      b.addEventListener('click', () => restoreEntry(b.dataset.restore)));
   } catch (e) { /* journal is best-effort */ }
+}
+
+// restoreEntry puts one journal entry back — the journal's Restore buttons,
+// and the Undo a delete toast offers.
+async function restoreEntry(id) {
+  try {
+    const r = await api('/api/restore', { id });
+    toast(`Restored ${r.restored} files (${r.skipped} skipped, ${r.failed} failed)`, r.failed > 0);
+    loadJournalCount();
+  } catch (e) { toast(e.message, true); }
 }
 
 /* ---------- Uninstall tab ---------- */
@@ -1309,24 +1355,41 @@ $('#tracesDelete').addEventListener('click', () => {
 
 /* ---------- Startup tab ---------- */
 
+$('#startupReload').addEventListener('click', loadStartup);
+
+// what the "program not found" chip means, for its tooltip
+const STARTUP_MISSING_HINT = 'The file this item starts no longer exists — usually an agent left behind by an app you removed. (An app that runs from quarantine registers a temporary path that is rewritten when it next launches.)';
+
 async function loadStartup() {
   try {
     const d = await api('/api/startup');
     const user = d.items.filter(i => i.scope === 'user');
     const sys = d.items.filter(i => i.scope !== 'user');
-    const row = i => `
+    const row = i => {
+      const admin = i.scope !== 'user';
+      return `
       <div class="rowline card-row">
         <span class="grow"><b>${esc(i.label)}</b>
           ${i.active ? '<span class="chip safe">enabled at startup</span>' : '<span class="chip review">disabled at startup</span>'}
+          ${i.programMissing ? `<span class="chip review" title="${esc(STARTUP_MISSING_HINT)}">⚠️ program not found</span>` : ''}
           ${i.runAtLoad ? '<span class="chip">RunAtLoad</span>' : ''}
           ${i.keepAlive ? '<span class="chip">KeepAlive</span>' : ''}
           <span class="muted small mono">${esc(i.program || '')}</span></span>
-        ${i.scope === 'user'
+        ${i.canReveal ? `<button class="btn small ghost icon" data-reveal="${esc(i.path)}" title="Show this file in your file manager">📂</button>` : ''}
+        ${i.deleteBlocked
+          ? (admin ? `<span class="chip" title="${esc(i.deleteBlocked)}">${i.protected ? 'Apple · protected' : 'read-only'}</span>` : '')
+          : `<button class="btn small ghost" data-startup-delete="${esc(i.path)}" title="Move this file to the Trash — the program it starts is not touched${admin ? '. macOS asks for your administrator password' : ''}">Delete</button>`}
+        ${!admin
           ? `<button class="btn small ${i.active ? 'ghost' : 'primary'}" data-toggle="${esc(i.path)}" data-activate="${i.active ? '0' : '1'}">${i.active ? 'Deactivate' : 'Activate'}</button>`
-          : '<span class="chip">read-only</span>'}
+          : ''}
       </div>`;
+    };
     $('#uaList').innerHTML = user.map(row).join('') || '<p class="muted">No user launch agents.</p>';
     $('#saList').innerHTML = sys.map(row).join('') || '<p class="muted">None found.</p>';
+    document.querySelectorAll('#uaList [data-reveal], #saList [data-reveal]').forEach(b =>
+      b.addEventListener('click', () => revealPath(b.dataset.reveal)));
+    document.querySelectorAll('#uaList [data-startup-delete], #saList [data-startup-delete]').forEach(b =>
+      b.addEventListener('click', () => confirmStartupDelete(d.items.find(i => i.path === b.dataset.startupDelete))));
     document.querySelectorAll('[data-toggle]').forEach(b =>
       b.addEventListener('click', async () => {
         try {
@@ -1350,6 +1413,39 @@ async function loadStartup() {
       };
     } catch (e) { $('#nudgeRow').hidden = true; }
   } catch (e) { toast('Could not list startup items: ' + e.message, true); }
+}
+
+// Delete one startup item: only its own file (the plist, autostart entry or
+// shortcut) moves to the Trash and is journalled — the program it starts is
+// not touched. A system-wide agent goes through macOS's administrator
+// password dialog, and so does the Undo on its way back.
+function confirmStartupDelete(i) {
+  if (!i) return;
+  const admin = i.scope !== 'user';
+  const noun = i.kind === 'launchagent'
+    ? (/\/LaunchDaemons\//.test(i.path) ? 'launch daemon' : 'launch agent')
+    : { autostart: 'autostart entry', startupfolder: 'Startup-folder shortcut' }[i.kind] || 'startup item';
+  $('#udTitle').textContent = `Delete ${noun} “${i.label}”?`;
+  $('#udText').textContent = `Only the ${noun}’s own file moves to the Trash — restorable from the journal. The program it starts is not touched.` +
+    (admin ? ' macOS will ask for your administrator password.' : '');
+  $('#udList').innerHTML = `
+    <div class="p"><span>${esc(i.path)}</span><span>→ Trash</span></div>` +
+    (i.program ? `<div class="p"><span class="muted" title="The program this item starts — not touched">starts ${esc(i.program)}</span><span></span></div>` : '') +
+    expertNote();
+  $('#udGo').textContent = 'Move to Trash';
+  const dlg = $('#uninstallDialog');
+  dlg.returnValue = '';
+  dlg.showModal();
+  $('#udGo').onclick = async () => {
+    dlg.close('yes');
+    try {
+      const r = await api('/api/startup/delete', { path: i.path });
+      toastAction(`Deleted “${i.label}” — moved to the Trash.`, {
+        label: 'Undo', fn: async () => { await restoreEntry(r.id); loadStartup(); } });
+      loadJournalCount();
+    } catch (e) { toast(e.message, true); }
+    loadStartup();
+  };
 }
 
 /* ---------- settings dialog (downloads age, extra rules, import/export) ---------- */
@@ -1424,6 +1520,64 @@ function currentDlAge() {
   return v === 'custom' ? parseInt($('#dlAgeCustom').value, 10) : parseInt(v, 10);
 }
 
+function currentRetention(id) {
+  const v = parseInt($(id).value, 10);
+  return Number.isNaN(v) ? 30 : v;
+}
+
+function currentLogRetention() {
+  return currentRetention('#logRetention');
+}
+
+function currentJournalRetention() {
+  return currentRetention('#journalRetention');
+}
+
+function renderRetentionSettings(selId, metaId, btnId, retentionDays, count, singular) {
+  const sel = $(selId);
+  const val = String(retentionDays);
+  if ([...sel.options].some(o => o.value === val)) sel.value = val;
+  else sel.value = '30';
+  $(metaId).textContent = count ? `(${count} ${singular}${count === 1 ? '' : singular.endsWith('y') ? '' : 's'})` : '(empty)';
+  if (count && singular === 'entry') {
+    $(metaId).textContent = `(${count} ${count === 1 ? 'entry' : 'entries'})`;
+  }
+  $(btnId).disabled = count === 0;
+}
+
+function renderLogSettings(retentionDays, count) {
+  renderRetentionSettings('#logRetention', '#logsMeta', '#logsClearBtn', retentionDays, count, 'file');
+}
+
+function renderJournalSettings(retentionDays, count) {
+  renderRetentionSettings('#journalRetention', '#journalMeta', '#journalClearBtn', retentionDays, count, 'entry');
+}
+
+async function clearLogsNow() {
+  if (!confirm('Delete all operation logs in logs/ now?')) return;
+  try {
+    const res = await api('/api/logs', null, 'DELETE');
+    const n = res.deleted || 0;
+    toast(n ? `Deleted ${n} log file${n === 1 ? '' : 's'}.` : 'No log files to delete.');
+    renderLogSettings(currentLogRetention(), 0);
+  } catch (e) {
+    toast('Could not delete logs: ' + e.message, true);
+  }
+}
+
+async function clearJournalNow() {
+  if (!confirm('Clear all Cleaning journal entries in ~/.wpurge/journal.json now? Past cleans will no longer be restorable from wPurge.')) return;
+  try {
+    const res = await api('/api/journal', null, 'DELETE');
+    const n = res.deleted || 0;
+    toast(n ? `Cleared ${n} journal ${n === 1 ? 'entry' : 'entries'}.` : 'No journal entries to clear.');
+    renderJournalSettings(currentJournalRetention(), 0);
+    loadJournalCount();
+  } catch (e) {
+    toast('Could not clear journal: ' + e.message, true);
+  }
+}
+
 function currentDisabledExtras() {
   return [...document.querySelectorAll('#extraRuleList input[data-extra]')]
     .filter(cb => !cb.checked)
@@ -1433,6 +1587,8 @@ function currentDisabledExtras() {
 function settingsDirty() {
   if (!settingsSaved) return false;
   if (currentDlAge() !== settingsSaved.days) return true;
+  if (currentLogRetention() !== settingsSaved.logRetentionDays) return true;
+  if (currentJournalRetention() !== settingsSaved.journalRetentionDays) return true;
   return currentDisabledExtras().slice().sort().join(',') !==
     settingsSaved.disabled.slice().sort().join(',');
 }
@@ -1449,10 +1605,16 @@ function applySettings() {
     toast('Age must be between 1 and 3650 days.', true);
     return;
   }
-  api('/api/settings', { downloadsMinAgeDays: days, disabledExtras: currentDisabledExtras() })
+  api('/api/settings', {
+    downloadsMinAgeDays: days,
+    logRetentionDays: currentLogRetention(),
+    journalRetentionDays: currentJournalRetention(),
+    disabledExtras: currentDisabledExtras(),
+  })
     .then(() => {
       toast('Settings applied — rescanning…');
       $('#settingsDialog').close();
+      loadJournalCount();
       scan();
     })
     .catch(e => toast(e.message, true));
@@ -1469,9 +1631,13 @@ async function openSettings() {
   }
   settingsSaved = {
     days: s.downloadsMinAgeDays || 30,
+    logRetentionDays: s.logRetentionDays != null ? s.logRetentionDays : 30,
+    journalRetentionDays: s.journalRetentionDays != null ? s.journalRetentionDays : 30,
     disabled: s.disabledExtras || [],
   };
   renderDlAge(settingsSaved.days);
+  renderLogSettings(settingsSaved.logRetentionDays, s.logCount || 0);
+  renderJournalSettings(settingsSaved.journalRetentionDays, s.journalCount || 0);
   renderExtraRules(s.extraRules || []);
   renderCustomFolders(s.customFolders || []);
   $('#rulesClearBtn').hidden = !(s.extraRules || []).some(r => r.origin === 'user');
@@ -1627,6 +1793,13 @@ $('#deselectAll').addEventListener('click', deselectAll);
 $('#cancelClean').addEventListener('click', () => $('#confirmDialog').close());
 $('#confirmDialog').addEventListener('cancel', e => e.target.close());
 $('#udCancel').addEventListener('click', () => $('#uninstallDialog').close());
+// the startup-delete flow rewords the shared dialog: put the stock wording
+// back on close, so the uninstall and trace flows find it as they left it
+const udDefaults = { go: $('#udGo').textContent, text: $('#udText').textContent };
+$('#uninstallDialog').addEventListener('close', () => {
+  $('#udGo').textContent = udDefaults.go;
+  $('#udText').textContent = udDefaults.text;
+});
 $('#logClose').addEventListener('click', () => $('#logDialog').close());
 $('#appSearch').addEventListener('input', renderApps);
 $('#appsReload').addEventListener('click', () => { appsCache = null; appSelected.clear(); loadApps(true); });
@@ -1669,6 +1842,10 @@ $('#dlAge').addEventListener('change', () => {
   markSettingsDirty();
 });
 $('#dlAgeCustom').addEventListener('input', markSettingsDirty);
+$('#logRetention').addEventListener('change', markSettingsDirty);
+$('#logsClearBtn').addEventListener('click', clearLogsNow);
+$('#journalRetention').addEventListener('change', markSettingsDirty);
+$('#journalClearBtn').addEventListener('click', clearJournalNow);
 $('#rulesExportBtn').addEventListener('click', downloadRulesExport);
 $('#rulesImportBtn').addEventListener('click', () => $('#rulesImportFile').click());
 $('#rulesImportFile').addEventListener('change', (e) => {

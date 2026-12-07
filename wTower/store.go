@@ -95,7 +95,11 @@ CREATE TABLE IF NOT EXISTS blocks (
     app_path TEXT,
     detail TEXT,
     status TEXT,                 -- enforced | queued | error | unsupported
-    status_detail TEXT
+    status_detail TEXT,
+    expires_at REAL,             -- epoch seconds; NULL/0 = permanent rule
+    source TEXT,                 -- manual (dashboard) | whawk (auto-response)
+    reason TEXT,
+    alert_id TEXT
 );
 CREATE TABLE IF NOT EXISTS dns_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,9 +107,54 @@ CREATE TABLE IF NOT EXISTS dns_rules (
     type TEXT NOT NULL,          -- domain | list | provider
     action TEXT NOT NULL DEFAULT 'block', -- block | allow (allow = exception)
     value TEXT NOT NULL,         -- domain | file path | wGrid provider name
-    detail TEXT
+    detail TEXT,
+    expires_at REAL,             -- epoch seconds; NULL/0 = permanent rule
+    source TEXT,                 -- manual | whawk
+    reason TEXT,
+    alert_id TEXT
+);
+CREATE TABLE IF NOT EXISTS energy_samples (
+    ts REAL PRIMARY KEY,
+    percent REAL,                -- battery % (NULL on machines without one)
+    state TEXT NOT NULL DEFAULT '',  -- discharging | charging | charged | ac | ''
+    total_power REAL NOT NULL DEFAULT 0 -- summed per-app power of the sample
+);
+CREATE INDEX IF NOT EXISTS idx_energy_samples_ts ON energy_samples (ts);
+CREATE TABLE IF NOT EXISTS energy_buckets (
+    bucket INTEGER NOT NULL,     -- epoch hour (truncated ts/3600)
+    app TEXT NOT NULL,
+    power REAL NOT NULL DEFAULT 0, -- power-seconds accumulated (energy metric)
+    cpu REAL NOT NULL DEFAULT 0,   -- cpu-seconds accumulated (fallback metric)
+    PRIMARY KEY (bucket, app)
+);
+CREATE TABLE IF NOT EXISTS traffic_buckets (
+    bucket INTEGER NOT NULL,     -- epoch hour (truncated ts/3600)
+    scope TEXT NOT NULL,         -- external | lan | loopback
+    app TEXT NOT NULL,
+    bytes_in INTEGER NOT NULL DEFAULT 0,
+    bytes_out INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket, scope, app)
 );
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS firewall_profiles (
+    name TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    rules_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lan_devices (
+    mac TEXT PRIMARY KEY,
+    ip TEXT NOT NULL DEFAULT '',
+    hostname TEXT NOT NULL DEFAULT '',
+    custom_name TEXT NOT NULL DEFAULT '',
+    vendor TEXT NOT NULL DEFAULT '',
+    services TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    randomized_mac INTEGER NOT NULL DEFAULT 0,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL
+);
 `
 
 // Event is one monitoring event. Nullable fields are `any` so they marshal
@@ -138,17 +187,34 @@ type Block struct {
 	Detail       *string `json:"detail"`
 	Status       *string `json:"status"`
 	StatusDetail *string `json:"status_detail"`
+	ExpiresAt    float64 `json:"expires_at"` // epoch seconds; 0 = permanent
+	Source       string  `json:"source"`     // "manual" (default) or "whawk"
+	Reason       *string `json:"reason"`
+	AlertID      *string `json:"alert_id"`
+}
+
+// RuleMeta carries the optional TTL/provenance fields shared by blocks and
+// DNS rules. ExpiresAt is the absolute epoch deadline (0 = permanent).
+type RuleMeta struct {
+	ExpiresAt float64
+	Source    string
+	Reason    string
+	AlertID   string
 }
 
 // DNSRule is one DNS-shield rule (dns_rules table row). No status columns:
 // DNS rules apply instantly at the next reload, no privilege needed.
 type DNSRule struct {
-	ID     int64   `json:"id"`
-	Ts     float64 `json:"ts"`
-	Type   string  `json:"type"` // "domain" | "list" | "provider"
-	Action string  `json:"action"`
-	Value  string  `json:"value"`
-	Detail *string `json:"detail"`
+	ID        int64   `json:"id"`
+	Ts        float64 `json:"ts"`
+	Type      string  `json:"type"` // "domain" | "list" | "provider"
+	Action    string  `json:"action"`
+	Value     string  `json:"value"`
+	Detail    *string `json:"detail"`
+	ExpiresAt float64 `json:"expires_at"` // epoch seconds; 0 = permanent
+	Source    string  `json:"source"`     // "manual" (default) or "whawk"
+	Reason    *string `json:"reason"`
+	AlertID   *string `json:"alert_id"`
 }
 
 // Store wraps the SQLite database.
@@ -197,6 +263,10 @@ func NewStore(dbPath string) (*Store, error) {
 	if err := migrateBlocksAction(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("blocks migration: %w", err)
+	}
+	if err := migrateRuleExpiry(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("rule expiry migration: %w", err)
 	}
 	if err := migrateConnectionBytes(db); err != nil {
 		db.Close()
@@ -308,6 +378,37 @@ func migrateBlocksAction(db *sql.DB) error {
 	return err
 }
 
+// migrateRuleExpiry adds the temporary-rule columns (expires_at / source /
+// reason / alert_id) to pre-existing blocks and dns_rules tables (databases
+// created before TTL blocks existed; CREATE TABLE IF NOT EXISTS alone never
+// alters an existing table).
+func migrateRuleExpiry(db *sql.DB) error {
+	cols := []struct{ table, col, decl string }{
+		{"blocks", "expires_at", "REAL"},
+		{"blocks", "source", "TEXT"},
+		{"blocks", "reason", "TEXT"},
+		{"blocks", "alert_id", "TEXT"},
+		{"dns_rules", "expires_at", "REAL"},
+		{"dns_rules", "source", "TEXT"},
+		{"dns_rules", "reason", "TEXT"},
+		{"dns_rules", "alert_id", "TEXT"},
+	}
+	for _, c := range cols {
+		has, err := tableHasColumn(db, c.table, c.col)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE " + c.table + " ADD COLUMN " +
+			c.col + " " + c.decl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Start launches the retention loop.
 func (s *Store) Start(retentionDays int) {
 	s.mu.Lock()
@@ -363,6 +464,13 @@ func (s *Store) runRetentionPass() {
 	// 30-day view survives a short event-retention window
 	if err := s.pruneUsageDaily(days); err != nil {
 		fmt.Printf("[store] usage rollup retention error: %v\n", err)
+	}
+	// energy buckets ride the same extended horizon (heatmap 7-day view)
+	if err := s.pruneEnergy(days); err != nil {
+		fmt.Printf("[store] energy retention error: %v\n", err)
+	}
+	if err := s.pruneTrafficBuckets(days); err != nil {
+		fmt.Printf("[store] traffic bucket retention error: %v\n", err)
 	}
 }
 
@@ -544,6 +652,9 @@ func (s *Store) DeleteBefore(cutoff float64) (int64, error) {
 	if _, err := s.db.Exec("DELETE FROM app_traffic WHERE last_seen < ?", cutoff); err != nil {
 		return 0, err
 	}
+	if _, err := s.db.Exec("DELETE FROM energy_samples WHERE ts < ?", cutoff); err != nil {
+		return 0, err
+	}
 	return affected, nil
 }
 
@@ -573,6 +684,32 @@ func (s *Store) pruneUsageDaily(days int) error {
 	defer s.mu.Unlock()
 	_, err := s.db.Exec("DELETE FROM usage_daily WHERE day < ?",
 		LocalDay(Now()-float64(days)*86400))
+	return err
+}
+
+// pruneEnergy drops energy buckets older than the same extended horizon the
+// usage rollup keeps (the heatmap's 7-day view must survive a short event
+// window); sample rows ride the event horizon via DeleteBefore.
+func (s *Store) pruneEnergy(days int) error {
+	return s.pruneHourlyTable("energy_buckets", days)
+}
+
+// pruneTrafficBuckets drops hourly traffic buckets on the same horizon as energy_buckets.
+func (s *Store) pruneTrafficBuckets(days int) error {
+	return s.pruneHourlyTable("traffic_buckets", days)
+}
+
+func (s *Store) pruneHourlyTable(table string, days int) error {
+	if days <= 0 {
+		return nil
+	}
+	if days < usageRollupMinDays {
+		days = usageRollupMinDays
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := int64((Now() - float64(days)*86400) / 3600)
+	_, err := s.db.Exec("DELETE FROM "+table+" WHERE bucket < ?", cutoff)
 	return err
 }
 
@@ -616,32 +753,89 @@ type ActivityBucket struct {
 // local hour-of-day over the window, answering "who calls home at 3am?".
 // The hour is computed by SQLite in local time ('localtime' modifier), so
 // the buckets line up with the dashboard's clock on every platform.
-func (s *Store) ActivityByHour(since float64) ([]ActivityBucket, error) {
+func (s *Store) ActivityByHour(since float64, scope string) ([]ActivityBucket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	where := "last_seen >= ?"
+	args := []any{since}
+	resplit := scope == "lan" || scope == "loopback"
+	switch scope {
+	case "external":
+		where = "scope = 'external' AND last_seen >= ?"
+	case "internal":
+		where = "scope IN ('internal', 'lan', 'loopback') AND last_seen >= ?"
+	case "lan", "loopback":
+		// connection_history collapses lan + loopback into scope='internal'
+		where = "scope IN ('internal', ?) AND last_seen >= ?"
+		args = []any{scope, since}
+	}
+	if !resplit {
+		rows, err := s.db.Query(
+			`SELECT COALESCE(app, 'Unknown'),
+			        CAST(strftime('%H', started_at, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+			        COUNT(*)
+			 FROM connection_history
+			 WHERE `+where+`
+			 GROUP BY app, hr`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []ActivityBucket
+		for rows.Next() {
+			var b ActivityBucket
+			if err := rows.Scan(&b.App, &b.Hour, &b.Count); err != nil {
+				return nil, err
+			}
+			if b.Hour < 0 || b.Hour > 23 {
+				continue
+			}
+			out = append(out, b)
+		}
+		return out, rows.Err()
+	}
+
 	rows, err := s.db.Query(
 		`SELECT COALESCE(app, 'Unknown'),
 		        CAST(strftime('%H', started_at, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+		        COALESCE(remote, ''),
 		        COUNT(*)
 		 FROM connection_history
-		 WHERE scope = 'external' AND last_seen >= ?
-		 GROUP BY app, hr`, since)
+		 WHERE `+where+`
+		 GROUP BY app, hr, remote`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ActivityBucket
+	type key struct {
+		app  string
+		hour int
+	}
+	folds := map[key]int64{}
 	for rows.Next() {
-		var b ActivityBucket
-		if err := rows.Scan(&b.App, &b.Hour, &b.Count); err != nil {
+		var app, remote string
+		var hr int
+		var cnt int64
+		if err := rows.Scan(&app, &hr, &remote, &cnt); err != nil {
 			return nil, err
 		}
-		if b.Hour < 0 || b.Hour > 23 {
+		if hr < 0 || hr > 23 {
 			continue
 		}
-		out = append(out, b)
+		ip, _, err := splitEndpoint(remote)
+		if err != nil || ClassifyIP(ip) != scope {
+			continue
+		}
+		folds[key{app: app, hour: hr}] += cnt
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ActivityBucket, 0, len(folds))
+	for k, cnt := range folds {
+		out = append(out, ActivityBucket{App: k.app, Hour: k.hour, Count: cnt})
+	}
+	return out, nil
 }
 
 // ConnectionRecord describes one observed connection lifecycle.
@@ -1468,17 +1662,35 @@ func (s *Store) FirstTrafficSampleAfter(ts float64) (sample TrafficSample, ok bo
 
 // ------------------------------------------------------------- blocks ----
 
-// AddBlock inserts a new rule (status "queued"); returns its id.
-func (s *Store) AddBlock(rtype, action, value string, appPath, detail *string) (int64, error) {
+// AddBlock inserts a new rule (status "queued"); returns its id. meta may
+// carry a TTL deadline and whawk provenance; an empty source means "manual".
+func (s *Store) AddBlock(rtype, action, value string, appPath, detail *string,
+	meta RuleMeta) (int64, error) {
 	if action != "allow" {
 		action = "block"
+	}
+	if meta.Source == "" {
+		meta.Source = "manual"
+	}
+	var reason, alertID any
+	if meta.Reason != "" {
+		reason = meta.Reason
+	}
+	if meta.AlertID != "" {
+		alertID = meta.AlertID
+	}
+	var expiresAt any
+	if meta.ExpiresAt > 0 {
+		expiresAt = meta.ExpiresAt
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(
 		`INSERT INTO blocks (ts, type, action, value, app_path, detail, status,`+
-			` status_detail) VALUES (?,?,?,?,?,?,?,?)`,
-		Now(), rtype, action, value, appPath, detail, "queued", "not applied yet")
+			` status_detail, expires_at, source, reason, alert_id)`+
+			` VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		Now(), rtype, action, value, appPath, detail, "queued", "not applied yet",
+		expiresAt, meta.Source, reason, alertID)
 	if err != nil {
 		return 0, err
 	}
@@ -1494,13 +1706,16 @@ func (s *Store) UpdateBlockStatus(bid int64, status, detail string) error {
 	return err
 }
 
-const blockCols = `id, ts, type, value, app_path, detail, status, status_detail, action`
+const blockCols = `id, ts, type, value, app_path, detail, status, status_detail,` +
+	` action, expires_at, source, reason, alert_id`
 
 func scanBlock(scan func(...any) error) (*Block, error) {
 	b := &Block{}
-	var appPath, detail, status, statusDetail, action sql.NullString
+	var appPath, detail, status, statusDetail, action, source sql.NullString
+	var reason, alertID sql.NullString
+	var expiresAt sql.NullFloat64
 	if err := scan(&b.ID, &b.Ts, &b.Type, &b.Value, &appPath, &detail,
-		&status, &statusDetail, &action); err != nil {
+		&status, &statusDetail, &action, &expiresAt, &source, &reason, &alertID); err != nil {
 		return nil, err
 	}
 	b.AppPath = nullStr(appPath)
@@ -1511,6 +1726,13 @@ func scanBlock(scan func(...any) error) (*Block, error) {
 	if b.Action == "" {
 		b.Action = "block" // rows from before the action column existed
 	}
+	b.ExpiresAt = expiresAt.Float64
+	b.Source = source.String
+	if b.Source == "" {
+		b.Source = "manual" // rows from before the source column existed
+	}
+	b.Reason = nullStr(reason)
+	b.AlertID = nullStr(alertID)
 	return b, nil
 }
 
@@ -1562,25 +1784,64 @@ func (s *Store) RemoveBlock(bid int64) error {
 	return err
 }
 
+// ListExpiredBlocks returns the rules whose TTL has lapsed (expires_at set
+// and past now), oldest first — the expiry reaper's work list.
+func (s *Store) ListExpiredBlocks(now float64) ([]*Block, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query("SELECT "+blockCols+" FROM blocks"+
+		" WHERE expires_at > 0 AND expires_at <= ? ORDER BY expires_at ASC", now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Block
+	for rows.Next() {
+		b, err := scanBlock(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // ----------------------------------------------------------- dns rules ----
 
-// AddDNSRule inserts a DNS-shield rule; returns its id.
-func (s *Store) AddDNSRule(rtype, action, value string, detail *string) (int64, error) {
+// AddDNSRule inserts a DNS-shield rule; returns its id. meta may carry a TTL
+// deadline and whawk provenance; an empty source means "manual".
+func (s *Store) AddDNSRule(rtype, action, value string, detail *string,
+	meta RuleMeta) (int64, error) {
 	if action != "allow" {
 		action = "block"
+	}
+	if meta.Source == "" {
+		meta.Source = "manual"
+	}
+	var reason, alertID any
+	if meta.Reason != "" {
+		reason = meta.Reason
+	}
+	if meta.AlertID != "" {
+		alertID = meta.AlertID
+	}
+	var expiresAt any
+	if meta.ExpiresAt > 0 {
+		expiresAt = meta.ExpiresAt
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(
-		`INSERT INTO dns_rules (ts, type, action, value, detail) VALUES (?,?,?,?,?)`,
-		Now(), rtype, action, value, detail)
+		`INSERT INTO dns_rules (ts, type, action, value, detail,`+
+			` expires_at, source, reason, alert_id) VALUES (?,?,?,?,?,?,?,?,?)`,
+		Now(), rtype, action, value, detail, expiresAt, meta.Source, reason, alertID)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-const dnsRuleCols = `id, ts, type, action, value, detail`
+const dnsRuleCols = `id, ts, type, action, value, detail, expires_at, source, reason, alert_id`
 
 // ListDNSRules returns all DNS rules, newest first.
 func (s *Store) ListDNSRules() ([]*DNSRule, error) {
@@ -1593,18 +1854,58 @@ func (s *Store) ListDNSRules() ([]*DNSRule, error) {
 	defer rows.Close()
 	var out []*DNSRule
 	for rows.Next() {
-		r := &DNSRule{}
-		var detail sql.NullString
-		if err := rows.Scan(&r.ID, &r.Ts, &r.Type, &r.Action, &r.Value, &detail); err != nil {
+		r, err := scanDNSRule(rows.Scan)
+		if err != nil {
 			return nil, err
-		}
-		r.Detail = nullStr(detail)
-		if r.Action == "" {
-			r.Action = "block"
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListExpiredDNSRules returns the DNS rules whose TTL has lapsed, oldest
+// first — the expiry reaper's work list.
+func (s *Store) ListExpiredDNSRules(now float64) ([]*DNSRule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query("SELECT "+dnsRuleCols+" FROM dns_rules"+
+		" WHERE expires_at > 0 AND expires_at <= ? ORDER BY expires_at ASC", now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*DNSRule
+	for rows.Next() {
+		r, err := scanDNSRule(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func scanDNSRule(scan func(...any) error) (*DNSRule, error) {
+	r := &DNSRule{}
+	var detail, reason, alertID sql.NullString
+	var source sql.NullString
+	var expiresAt sql.NullFloat64
+	if err := scan(&r.ID, &r.Ts, &r.Type, &r.Action, &r.Value, &detail,
+		&expiresAt, &source, &reason, &alertID); err != nil {
+		return nil, err
+	}
+	r.Detail = nullStr(detail)
+	if r.Action == "" {
+		r.Action = "block"
+	}
+	r.ExpiresAt = expiresAt.Float64
+	r.Source = source.String
+	if r.Source == "" {
+		r.Source = "manual" // rows from before the source column existed
+	}
+	r.Reason = nullStr(reason)
+	r.AlertID = nullStr(alertID)
+	return r, nil
 }
 
 // RemoveDNSRule deletes a DNS rule.
@@ -1612,6 +1913,241 @@ func (s *Store) RemoveDNSRule(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec("DELETE FROM dns_rules WHERE id=?", id)
+	return err
+}
+
+// ------------------------------------------------------ energy history ----
+
+// EnergyPoint is one sampled battery/power reading on the drain timeline.
+type EnergyPoint struct {
+	Ts         float64  `json:"ts"`
+	Percent    *float64 `json:"percent"`
+	State      string   `json:"state"`
+	TotalPower float64  `json:"total_power"`
+}
+
+// EnergyDelta is one app's contribution to an energy sample: power in the
+// collector's energy metric scaled by the interval (metric-seconds) and CPU
+// as real cpu-seconds (pct × interval / 100), both accumulated into the
+// hour buckets.
+type EnergyDelta struct {
+	App   string
+	Power float64
+	CPU   float64
+}
+
+// EnergyAppRow is one app's accumulated energy over a window (ranked table).
+type EnergyAppRow struct {
+	App   string  `json:"app"`
+	Power float64 `json:"power"`
+	CPU   float64 `json:"cpu"`
+}
+
+// EnergyHourBucket is one weekday×hour heatmap cell with its heaviest app.
+type EnergyHourBucket struct {
+	Dow    int     `json:"dow"` // 0 = Sunday (strftime %w)
+	Hour   int     `json:"hour"`
+	Power  float64 `json:"power"`
+	TopApp string  `json:"top_app"`
+}
+
+// AddEnergySample persists one energy tick: the machine-level reading plus
+// per-app deltas UPSERTed into the hour bucket covering ts (mirrors
+// AddUsageDaily's accumulate-on-conflict style).
+func (s *Store) AddEnergySample(ts float64, percent any, state string,
+	totalPower float64, deltas []EnergyDelta) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var pct any // stays nil → SQL NULL on machines without a battery
+	if f, ok := ToFloat(percent); ok {
+		pct = f
+	}
+	if _, err := tx.Exec(
+		`INSERT OR REPLACE INTO energy_samples (ts, percent, state, total_power)
+		 VALUES (?, ?, ?, ?)`,
+		ts, pct, state, totalPower); err != nil {
+		tx.Rollback()
+		return err
+	}
+	bucket := int64(ts / 3600)
+	for _, d := range deltas {
+		if d.App == "" || (d.Power == 0 && d.CPU == 0) {
+			continue
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO energy_buckets (bucket, app, power, cpu)
+			 VALUES (?, ?, ?, ?)
+			 ON CONFLICT(bucket, app) DO UPDATE SET
+			     power = power + excluded.power,
+			     cpu = cpu + excluded.cpu`,
+			bucket, d.App, d.Power, d.CPU); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// EnergyTimeline returns the battery/power readings in [since, now], oldest
+// first — the drain graph's raw material.
+func (s *Store) EnergyTimeline(since float64) ([]EnergyPoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT ts, percent, state, total_power FROM energy_samples
+		 WHERE ts >= ? ORDER BY ts ASC`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EnergyPoint
+	for rows.Next() {
+		var p EnergyPoint
+		var pct sql.NullFloat64
+		if err := rows.Scan(&p.Ts, &pct, &p.State, &p.TotalPower); err != nil {
+			return nil, err
+		}
+		if pct.Valid {
+			v := pct.Float64
+			p.Percent = &v
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// AppEnergy sums the hour buckets per app over [sinceBucketHour, now],
+// heaviest energy first.
+func (s *Store) AppEnergy(sinceBucketHour int64) ([]EnergyAppRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT app, SUM(power), SUM(cpu) FROM energy_buckets
+		 WHERE bucket >= ?
+		 GROUP BY app ORDER BY SUM(power) DESC, SUM(cpu) DESC`, sinceBucketHour)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EnergyAppRow
+	for rows.Next() {
+		var r EnergyAppRow
+		if err := rows.Scan(&r.App, &r.Power, &r.CPU); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// EnergyByHour folds the buckets into weekday×hour heatmap cells, each cell
+// carrying its total energy and the app that contributed most to it. One
+// grouped query (bucket, app) → fold in Go: the cell label is the bucket's
+// LOCAL MIDPOINT hour, because in half-hour-offset timezones (UTC+5:30 ...)
+// an epoch hour spans two wall-clock hours and the midpoint names the one
+// most of the bucket's samples fall in.
+func (s *Store) EnergyByHour(sinceBucketHour int64) ([]EnergyHourBucket, error) {
+	return s.EnergyByHourForApp(sinceBucketHour, "")
+}
+
+// EnergyByHourForApp folds the buckets into weekday×hour heatmap cells,
+// optionally filtering to rows whose app name contains heatApp (case-insensitive).
+func (s *Store) EnergyByHourForApp(sinceBucketHour int64, heatApp string) ([]EnergyHourBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if q := strings.TrimSpace(heatApp); q != "" {
+		rows, err = s.db.Query(
+			`SELECT bucket, app, SUM(power)
+			 FROM energy_buckets WHERE bucket >= ? AND LOWER(app) LIKE ?
+			 GROUP BY bucket, app`, sinceBucketHour, "%"+strings.ToLower(q)+"%")
+	} else {
+		rows, err = s.db.Query(
+			`SELECT bucket, app, SUM(power)
+			 FROM energy_buckets WHERE bucket >= ?
+			 GROUP BY bucket, app`, sinceBucketHour)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type cellKey struct {
+		dow, hour int
+	}
+	type cellFold struct {
+		bucket   EnergyHourBucket
+		total    float64
+		topApp   string
+		topPower float64
+	}
+	folds := map[cellKey]*cellFold{}
+	for rows.Next() {
+		var bucket int64
+		var app string
+		var power float64
+		if err := rows.Scan(&bucket, &app, &power); err != nil {
+			return nil, err
+		}
+		// midpoint of the epoch hour, in the local zone (see doc comment)
+		mid := time.Unix(bucket*3600+1800, 0)
+		lt := mid.Local()
+		key := cellKey{dow: int(lt.Weekday()), hour: lt.Hour()}
+		fold, ok := folds[key]
+		if !ok {
+			fold = &cellFold{}
+			folds[key] = fold
+		}
+		fold.total += power
+		if app != "" && power > fold.topPower {
+			fold.topApp, fold.topPower = app, power
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]EnergyHourBucket, 0, len(folds))
+	for key, fold := range folds {
+		fold.bucket.Dow = key.dow
+		fold.bucket.Hour = key.hour
+		fold.bucket.Power = fold.total
+		fold.bucket.TopApp = fold.topApp
+		out = append(out, fold.bucket)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Dow != out[j].Dow {
+			return out[i].Dow < out[j].Dow
+		}
+		return out[i].Hour < out[j].Hour
+	})
+	return out, nil
+}
+
+// DeleteEnergyAll wipes the energy history (the "delete everything" purge,
+// alongside DeleteUsageDailyAll).
+func (s *Store) DeleteEnergyAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec("DELETE FROM energy_samples"); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("DELETE FROM energy_buckets")
+	return err
+}
+
+// DeleteEnergyBucketsBefore drops buckets older than cutoff (the scoped
+// "older than N hours" purge — the samples ride DeleteBefore's own cutoff).
+func (s *Store) DeleteEnergyBucketsBefore(cutoff float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec("DELETE FROM energy_buckets WHERE bucket < ?",
+		int64(cutoff/3600))
 	return err
 }
 
@@ -1687,4 +2223,226 @@ func (b *EventBus) PublishRaw(v any) {
 			}
 		}
 	}
+}
+
+// TrafficHourBucket is one (app, local hour-of-day) byte rollup for the data heatmap.
+type TrafficHourBucket struct {
+	App      string `json:"app"`
+	Hour     int    `json:"hour"`
+	BytesIn  int64  `json:"bytes_in"`
+	BytesOut int64  `json:"bytes_out"`
+}
+
+// AppEnergyHourBucket is one (app, local hour-of-day) energy rollup.
+type AppEnergyHourBucket struct {
+	App   string  `json:"app"`
+	Hour  int     `json:"hour"`
+	Power float64 `json:"power"`
+	CPU   float64 `json:"cpu"`
+}
+
+// DomainDayBucket is one (domain, local day) byte rollup from usage_daily.
+type DomainDayBucket struct {
+	Domain   string `json:"domain"`
+	Day      string `json:"day"`
+	BytesIn  int64  `json:"bytes_in"`
+	BytesOut int64  `json:"bytes_out"`
+}
+
+// AddTrafficBuckets accumulates per-app, per-scope byte deltas into the hourly
+// traffic_buckets table covering ts.
+func (s *Store) AddTrafficBuckets(ts float64, deltas []DestinationDelta) error {
+	if len(deltas) == 0 {
+		return nil
+	}
+	bucket := int64(ts / 3600)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, d := range deltas {
+		if d.App == "" || d.Scope == "" || (d.BytesIn == 0 && d.BytesOut == 0) {
+			continue
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO traffic_buckets (bucket, scope, app, bytes_in, bytes_out)
+			 VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(bucket, scope, app) DO UPDATE SET
+			     bytes_in = bytes_in + excluded.bytes_in,
+			     bytes_out = bytes_out + excluded.bytes_out`,
+			bucket, d.Scope, d.App, d.BytesIn, d.BytesOut); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// TrafficByHour folds traffic_buckets into (app, local hour) byte totals.
+func (s *Store) TrafficByHour(sinceBucketHour int64, scope string) ([]TrafficHourBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	where := "bucket >= ?"
+	args := []any{sinceBucketHour}
+	switch scope {
+	case "external", "lan", "loopback":
+		where = "scope = ? AND bucket >= ?"
+		args = []any{scope, sinceBucketHour}
+	case "internal":
+		where = "scope IN ('lan', 'loopback') AND bucket >= ?"
+	}
+	rows, err := s.db.Query(
+		`SELECT bucket, app, SUM(bytes_in), SUM(bytes_out)
+		 FROM traffic_buckets
+		 WHERE `+where+`
+		 GROUP BY bucket, app`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type key struct {
+		app  string
+		hour int
+	}
+	folds := map[key]*TrafficHourBucket{}
+	for rows.Next() {
+		var bucket int64
+		var app string
+		var bin, bout int64
+		if err := rows.Scan(&bucket, &app, &bin, &bout); err != nil {
+			return nil, err
+		}
+		hour := time.Unix(bucket*3600+1800, 0).Local().Hour()
+		k := key{app: app, hour: hour}
+		b, ok := folds[k]
+		if !ok {
+			b = &TrafficHourBucket{App: app, Hour: hour}
+			folds[k] = b
+		}
+		b.BytesIn += bin
+		b.BytesOut += bout
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]TrafficHourBucket, 0, len(folds))
+	for _, b := range folds {
+		out = append(out, *b)
+	}
+	return out, nil
+}
+
+// AppEnergyByHour folds energy_buckets into (app, local hour) power and CPU totals.
+func (s *Store) AppEnergyByHour(sinceBucketHour int64) ([]AppEnergyHourBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT bucket, app, SUM(power), SUM(cpu)
+		 FROM energy_buckets
+		 WHERE bucket >= ?
+		 GROUP BY bucket, app`, sinceBucketHour)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type key struct {
+		app  string
+		hour int
+	}
+	folds := map[key]*AppEnergyHourBucket{}
+	for rows.Next() {
+		var bucket int64
+		var app string
+		var power, cpu float64
+		if err := rows.Scan(&bucket, &app, &power, &cpu); err != nil {
+			return nil, err
+		}
+		if app == "" {
+			continue
+		}
+		hour := time.Unix(bucket*3600+1800, 0).Local().Hour()
+		k := key{app: app, hour: hour}
+		b, ok := folds[k]
+		if !ok {
+			b = &AppEnergyHourBucket{App: app, Hour: hour}
+			folds[k] = b
+		}
+		b.Power += power
+		b.CPU += cpu
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]AppEnergyHourBucket, 0, len(folds))
+	for _, b := range folds {
+		out = append(out, *b)
+	}
+	return out, nil
+}
+
+// EventsByHour aggregates event counts per (app, local hour) for a category
+// ("privacy", "file", "system", or "all" for privacy+file).
+func (s *Store) EventsByHour(since float64, category string) ([]ActivityBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	where := "ts >= ?"
+	args := []any{since}
+	switch category {
+	case "privacy", "file", "system", "network", "devices", "logins":
+		where = "category = ? AND ts >= ?"
+		args = []any{category, since}
+	case "all", "":
+		where = "category IN ('privacy', 'file') AND ts >= ?"
+	}
+	rows, err := s.db.Query(
+		`SELECT COALESCE(NULLIF(app, ''), 'Unknown'),
+		        CAST(strftime('%H', ts, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+		        COUNT(*)
+		 FROM events
+		 WHERE `+where+`
+		 GROUP BY COALESCE(NULLIF(app, ''), 'Unknown'), hr`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ActivityBucket
+	for rows.Next() {
+		var b ActivityBucket
+		if err := rows.Scan(&b.App, &b.Hour, &b.Count); err != nil {
+			return nil, err
+		}
+		if b.Hour < 0 || b.Hour > 23 {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// DomainTrafficByDay returns (domain, day) byte totals from usage_daily.
+func (s *Store) DomainTrafficByDay(sinceDay, untilDay string) ([]DomainDayBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT key, day, bytes_in, bytes_out
+		 FROM usage_daily
+		 WHERE kind = 'domain' AND day >= ? AND day <= ?
+		 ORDER BY day ASC`, sinceDay, untilDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DomainDayBucket
+	for rows.Next() {
+		var b DomainDayBucket
+		if err := rows.Scan(&b.Domain, &b.Day, &b.BytesIn, &b.BytesOut); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }

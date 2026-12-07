@@ -720,7 +720,7 @@ func (e *Enforcer) ipsetCIDRRules(rule *Block, add bool) (string, string) {
 	ranges := map[string][]string{}
 	if rules, err := e.Ctx.Store.ListBlocks(); err == nil {
 		for _, r := range rules {
-			if r.ID == rule.ID {
+			if r.ID == rule.ID || blockExpired(r, Now()) {
 				continue
 			}
 			if r.Type != "country" && r.Type != "list" && r.Type != "provider" {
@@ -946,7 +946,7 @@ func (e *Enforcer) rebuildAllowIPSet(rule *Block, add bool) (string, string) {
 	remaining := 0
 	if rules, err := e.Ctx.Store.ListBlocks(); err == nil {
 		for _, r := range rules {
-			if r.ID == rule.ID || r.Action != "allow" {
+			if r.ID == rule.ID || r.Action != "allow" || blockExpired(r, Now()) {
 				continue
 			}
 			remaining++
@@ -1067,6 +1067,10 @@ func (e *Enforcer) Reconcile() (int, error) {
 	}
 	done := 0
 	for _, r := range rules {
+		// a lapsed temporary rule is the reaper's to lift, never to re-arm
+		if blockExpired(r, Now()) {
+			continue
+		}
 		status, detail := e.Apply(r)
 		e.Ctx.Store.UpdateBlockStatus(r.ID, status, detail)
 		done++

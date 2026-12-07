@@ -31,8 +31,18 @@ type Engine struct {
 	statuses  map[string]*CheckStatus
 	lastScan  map[string][]Finding // check -> latest findings (all, incl. transient)
 	zombie    map[int]float64
-	sensitive SensitiveSnapshot // latest Live Access scan (served at /api/sensitive)
+	// watchEventAt is the newest wTower file event already raised as a
+	// watch_paths alert (a time cursor — see watchedEvents)
+	watchEventAt float64
+	sensitive    SensitiveSnapshot // latest Live Access scan (served at /api/sensitive)
 	ports     PortScan          // latest local port inventory (served at /api/ports)
+	// res is the served Resources view (under mu); resPrev/resPrevTs (the
+	// CPU-delta baseline) and resState (which threshold findings are
+	// sustained) are per-scan state, scanMu-serialised like e.zombie
+	res       ResourceView
+	resPrev   map[int]float64
+	resPrevTs float64
+	resState  map[string]float64
 	power     *PowerReader      // battery/low-power state behind the adaptive ticks
 	started   time.Time
 	stopCh    chan struct{}
@@ -46,6 +56,8 @@ func NewEngine(rules *Rules, store *Store, monitor *Monitor, intel *Intel,
 		statuses: map[string]*CheckStatus{},
 		lastScan: map[string][]Finding{},
 		zombie:   map[int]float64{},
+		resPrev:  map[int]float64{},
+		resState: map[string]float64{},
 		power:    NewPowerReader(),
 		started:  time.Now(),
 		stopCh:   make(chan struct{}),
@@ -62,14 +74,20 @@ func (e *Engine) ruleSet() *Rules { return e.rules.Load() }
 
 func (e *Engine) defineChecks() {
 	e.set = []checkDef{
-		{Check{Name: "processes", Description: "Zombies, orphans, known attack-tool names, temp-dir execution", Interval: "fast"},
+		{Check{Name: "processes", Description: "Zombies, orphans, known attack-tool names, temp-dir execution, sustained CPU/memory use", Interval: "fast"},
 			func() []Finding {
 				procs, err := listProcs()
 				if err != nil {
 					return []Finding{{Check: "processes", Severity: SevInfo,
 						Title: "Process scan unavailable", Detail: FmtErr(err)}}
 				}
-				return procFindings(e.ruleSet(), procs, e.zombie, NowF())
+				now := NowF()
+				view := e.collectResources(procs, now)
+				e.mu.Lock()
+				e.res = view
+				e.mu.Unlock()
+				out := procFindings(e.ruleSet(), procs, e.zombie, now)
+				return append(out, resourceAlertFindings(view, e.ruleSet().Resources, e.resState, now)...)
 			}},
 		{Check{Name: "network", Description: "RAT/backdoor listeners, rogue remotes, beacon callbacks (uses wTower)", Interval: "fast"},
 			func() []Finding {
@@ -81,8 +99,12 @@ func (e *Engine) defineChecks() {
 				sortSocks(socks)
 				procs, _ := listProcs()
 				_, lastErr, _, events, conns := e.monitor.Snapshot()
+				_, monAnoms := e.monitor.TrafficAndAnomalies()
 				out := netFindings(e.ruleSet(), socks, procs, conns, NowF())
 				out = append(out, e.trackEndpoints(events)...)
+				out = append(out, lanNewDeviceFindings(events)...)
+				out = append(out, portScanAndLateralFindings(conns, e.ruleSet())...)
+				out = append(out, monitorAnomalyFindings(monAnoms)...)
 				if !e.monitor.up {
 					out = append(out, Finding{
 						Check: "network", Severity: SevInfo,
@@ -128,16 +150,23 @@ func (e *Engine) defineChecks() {
 					procs = nil
 				}
 				_, _, _, events, conns := e.monitor.Snapshot()
-				return exfilFindings(e.store, e.ruleSet(), procs, events, conns, NowF(), e.intel)
+				extRates, _ := e.monitor.TrafficAndAnomalies()
+				e.mu.Lock()
+				sensSnap := e.sensitive
+				e.mu.Unlock()
+				out := exfilFindings(e.store, e.ruleSet(), procs, events, conns, NowF(), e.intel)
+				out = append(out, fileUploadCorrelationFindings(events, sensSnap, extRates, e.ruleSet(), NowF())...)
+				return out
 			}},
-		{Check{Name: "sensitive", Description: "Live access watch: apps holding or attempting mic/camera devices, password-manager data or sensitive files (lsof · /proc · TCC · CapabilityAccessManager)", Interval: "fast"},
+		{Check{Name: "sensitive", Description: "Live access watch: apps holding or attempting mic/camera devices, password-manager data, sensitive files or your watched paths (lsof · /proc · TCC · CapabilityAccessManager)", Interval: "fast"},
 			func() []Finding {
 				snap := scanSensitive(e.ruleSet())
 				_, _, _, events, conns := e.monitor.Snapshot()
 				mergeMonitorPrivacy(&snap, events, NowF())
 				snap.Access = e.filterLiveExcluded(snap.Access)
 				e.setSensitive(snap)
-				return sensitiveFindings(e.ruleSet(), snap, conns, NowF(), e.intel)
+				out := sensitiveFindings(e.ruleSet(), snap, conns, NowF(), e.intel)
+				return append(out, e.watchedEvents(events)...)
 			}},
 	}
 }
@@ -323,27 +352,30 @@ func (e *Engine) runOnce(interval string) {
 				e.exclusions.ExcludedByWatchdog(f) {
 				continue // excluded apps never surface in findings…
 			}
-			kept = append(kept, f)
+			kept = append(kept, ownEvidence(f))
 		}
 		e.lastScan[cd.def.Name] = kept
 		e.mu.Unlock()
 
 		// …and never become alerts or notifications
-		e.dispatch(e.exclusions.filterWatchdogExcluded(findings))
+		filtered := e.exclusions.filterWatchdogExcluded(findings)
+		_, _, _, evs, _ := e.monitor.Snapshot()
+		filtered = append(filtered, KillChainCorrelate(filtered, evs, NowF())...)
+		e.dispatch(filtered)
 	}
 	e.hub.Broadcast(map[string]any{"type": "scan", "interval": interval, "ts": now})
 }
 
 // dispatch turns findings into alerts (deduped) and desktop notifications.
 func (e *Engine) dispatch(findings []Finding) {
-	minSev := e.ruleSet().Notify.MinSeverity
-	if minSev == "" {
-		minSev = SevMedium
-	}
+	// one notification policy per dispatch: a change mid-way applies from
+	// the next scan
+	notify := e.ruleSet().Notify
 	for _, f := range findings {
 		if f.Fingerprint == "" {
 			continue
 		}
+		elevateThreatFinding(&f, e.intel)
 		// auto-ack decides INSIDE Record, so the alert is stored, broadcast
 		// and counted pre-acked — an auto-acked alert never triggers the SSE
 		// beep or an acked:false flash on the dashboard
@@ -353,11 +385,15 @@ func (e *Engine) dispatch(findings []Finding) {
 		if autoAck {
 			reNotify = false
 		}
-		if alert != nil && reNotify && SevGE(f.Severity, minSev) && f.Severity != SevInfo {
-			if e.ruleSet().Notify.Desktop {
-				NotifyAlert(alert, e.ruleSet().Notify.Sound)
+		if alert != nil && reNotify && !autoAck {
+			applyAutoResponse(e.ruleSet(), e.intel, e.monitor, e.store, alert)
+		}
+		// what the user chose to be told about — pop-up and webhook alike
+		if alert != nil && reNotify && notify.Notifies(f.Severity) {
+			if notify.Desktop {
+				notifyUser(alert, notify.Sound)
 			}
-			NotifyWebhook(alert, &e.ruleSet().Notify)
+			NotifyWebhook(alert, &notify)
 		}
 	}
 }
@@ -371,12 +407,21 @@ func (e *Engine) Status() map[string]any {
 	// carries its own lock and never calls back)
 	f := e.powerFactorNow()
 	st := e.power.Snapshot()
-	infos := []*CheckStatus{}
+	// The API marshals this snapshot after the lock is gone, so everything
+	// returned must be private: the live lastScan map and *CheckStatus
+	// structs keep mutating under mu every scan, and sharing them made the
+	// marshal a concurrent map read/write — the "fatal error: concurrent
+	// map iteration and map write" crash in whawk.log.
+	infos := []CheckStatus{}
+	scan := make(map[string][]Finding, len(e.lastScan))
+	for name, fs := range e.lastScan {
+		scan[name] = append([]Finding(nil), fs...)
+	}
 	for _, cd := range e.set {
 		if st, ok := e.statuses[cd.def.Name]; ok {
-			infos = append(infos, st)
+			infos = append(infos, *st) // value copy: runOnce keeps mutating the live one
 		} else {
-			infos = append(infos, &CheckStatus{Name: cd.def.Name,
+			infos = append(infos, CheckStatus{Name: cd.def.Name,
 				Description: cd.def.Description, Status: "ok"})
 		}
 	}
@@ -387,13 +432,14 @@ func (e *Engine) Status() map[string]any {
 		"go":       runtime.Version(),
 		"uptime_s": int(time.Since(e.started).Seconds()),
 		"checks":   infos,
-		"scan":     e.lastScan,
+		"scan":     scan,
 		"notify":   e.ruleSet().Notify,
 		"wgrid":    e.intel.Summary(),
 		// effective tick lengths including the power factor — the dashboard
 		// shows what the scanner really does right now, not the raw config
-		"tick_s": e.effectiveFast() * f,
-		"slow_s": e.effectiveSlow() * f,
+		"tick_s":       e.effectiveFast() * f,
+		"tick_seconds": e.ruleSet().TickSeconds,
+		"slow_s":       e.effectiveSlow() * f,
 		"power": map[string]any{
 			"mode":     string(st.Mode),
 			"factor":   f,
@@ -401,6 +447,24 @@ func (e *Engine) Status() map[string]any {
 			"adaptive": !e.ruleSet().FixedTicks,
 		},
 	}
+}
+
+// ownEvidence returns f with a private copy of its Evidence map. The scan
+// snapshot stored in lastScan (served by /api/status and /api/findings)
+// must never share the map with the raw finding list: dispatch below keeps
+// writing Evidence on the originals (elevateThreatFinding) after the
+// snapshot is stored, and a shared map turned the API's marshal into a
+// concurrent map read/write crash.
+func ownEvidence(f Finding) Finding {
+	if f.Evidence == nil {
+		return f
+	}
+	ev := make(map[string]any, len(f.Evidence))
+	for k, v := range f.Evidence {
+		ev[k] = v
+	}
+	f.Evidence = ev
+	return f
 }
 
 func (e *Engine) Findings() []Finding {
@@ -418,6 +482,25 @@ func (e *Engine) TriggerManualScan() {
 		e.runOnce("fast")
 		e.runOnce("slow")
 	}()
+}
+
+// watchedEvents raises watch_paths alerts for wTower file events newer than
+// the last fast scan. A time cursor rather than the event ID: the monitor's
+// IDs restart with its store, and a scan gap must not swallow alerts.
+func (e *Engine) watchedEvents(events []MonitorEvent) []Finding {
+	var out []Finding
+	newest := e.watchEventAt
+	for _, ev := range events {
+		if ev.Ts <= e.watchEventAt {
+			continue
+		}
+		if ev.Ts > newest {
+			newest = ev.Ts
+		}
+		out = append(out, watchedEventFindings(ev, e.ruleSet())...)
+	}
+	e.watchEventAt = newest
+	return out
 }
 
 // filterLiveExcluded drops Live Access rows for apps carrying the "live"
@@ -458,4 +541,12 @@ func (e *Engine) PortSnapshot() PortScan {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.ports
+}
+
+// ResourceView returns the latest per-process CPU/memory picture (zero
+// value before the first fast scan completes).
+func (e *Engine) ResourceView() ResourceView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.res
 }

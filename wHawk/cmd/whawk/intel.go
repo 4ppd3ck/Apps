@@ -21,6 +21,7 @@ import (
 
 type intelProvider struct {
 	Name      string   `json:"name"`
+	Kind      string   `json:"kind,omitempty"`
 	Cidrs     []string `json:"cidrs"`
 	UpdatedAt float64  `json:"updated_at"`
 	Origin    string   `json:"origin"`
@@ -36,6 +37,7 @@ type Intel struct {
 	lastTry float64
 	updated float64
 	nets    map[string][]*net.IPNet // provider -> parsed networks
+	kinds   map[string]string       // provider -> "provider" | "allow" | "threat"
 	// providers lists names in a stable order for display
 	providers []string
 	count     int
@@ -46,6 +48,7 @@ func NewIntel(baseURL string) *Intel {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		hc:      &http.Client{Timeout: 6 * time.Second},
 		nets:    map[string][]*net.IPNet{},
+		kinds:   map[string]string{},
 	}
 }
 
@@ -98,6 +101,7 @@ func (it *Intel) Poll() {
 	}
 
 	nets := map[string][]*net.IPNet{}
+	kinds := map[string]string{}
 	names := []string{}
 	count := 0
 	updated := float64(0)
@@ -105,6 +109,11 @@ func (it *Intel) Poll() {
 		if p.Name == "" {
 			continue
 		}
+		k := strings.ToLower(strings.TrimSpace(p.Kind))
+		if k == "" {
+			k = "provider"
+		}
+		kinds[p.Name] = k
 		for _, c := range p.Cidrs {
 			if _, n, err := net.ParseCIDR(c); err == nil {
 				nets[p.Name] = append(nets[p.Name], n)
@@ -123,13 +132,14 @@ func (it *Intel) Poll() {
 	it.lastErr = ""
 	it.updated = updated
 	it.nets = nets
+	it.kinds = kinds
 	it.providers = names
 	it.count = count
 	it.mu.Unlock()
 }
 
-// Lookup reports the provider whose range contains ip. Offline or unknown →
-// ("", false); errors never surface (intel must never break a check).
+// Lookup reports the known-good provider whose range contains ip (never matches
+// "threat" feeds). Offline or unknown → ("", false).
 func (it *Intel) Lookup(ipStr string) (string, bool) {
 	ip := net.ParseIP(ipStr)
 	if ip == nil {
@@ -138,6 +148,30 @@ func (it *Intel) Lookup(ipStr string) (string, bool) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	for name, nets := range it.nets {
+		if it.kinds[name] == "threat" {
+			continue
+		}
+		for _, n := range nets {
+			if n.Contains(ip) {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// LookupThreat reports the threat-feed provider whose range contains ip, if any.
+func (it *Intel) LookupThreat(ipStr string) (string, bool) {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return "", false
+	}
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	for name, nets := range it.nets {
+		if it.kinds[name] != "threat" {
+			continue
+		}
 		for _, n := range nets {
 			if n.Contains(ip) {
 				return name, true

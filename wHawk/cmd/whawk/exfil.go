@@ -249,6 +249,9 @@ func exfilFindings(store *Store, rules *Rules, procs []Proc,
 		}
 		if e.Category == "file" && e.Path != nil {
 			p := strings.ToLower(FmtAny(e.Path))
+			if watchedRule(p, rules) {
+				continue // already raised at high by the sensitive check (watched_path)
+			}
 			if StrHasAny(p, rules.SensitivePaths) {
 				if cs, ok := connsByApp[app]; ok && len(cs) > 0 {
 					c := cs[0]

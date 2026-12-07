@@ -34,12 +34,20 @@ var tableVisibilityDefaults = map[string]bool{
 	"live-connections-panel":   true,
 	"geo-countries-panel":      true,
 	"sites-panel":              true,
+	"lan-devices-panel":        true,
 	"connections-panel":        true,
 	"top-apps-panel":           true,
 	"connection-summary-panel": true,
-	"heatmap-panel":            true,
+	"heatmap-panel":             true,
+	"data-heatmap-panel":        true,
+	"energy-apps-heatmap-panel": true,
+	"events-heatmap-panel":      true,
+	"domains-heatmap-panel":     true,
 	"visits-panel":             true,
 	"battery-panel":            true,
+	"energy-panel":             true,
+	"energy-apps-panel":        true,
+	"energy-heatmap-panel":     true,
 	"privacy-panel":            true,
 	"files-panel":              true,
 	"network-panel":            true,
@@ -50,10 +58,12 @@ var tableVisibilityDefaults = map[string]bool{
 
 var dashboardLayoutOrder = []string{
 	"traffic-totals-panel", "traffic-panel", "live-connections-panel",
-	"geo-countries-panel", "sites-panel",
+	"geo-countries-panel", "sites-panel", "lan-devices-panel",
 	"connections-panel", "top-apps-panel", "connection-summary-panel",
-	"heatmap-panel", "visits-panel",
-	"battery-panel", "privacy-panel", "files-panel", "network-panel",
+	"heatmap-panel", "data-heatmap-panel", "energy-apps-heatmap-panel",
+	"events-heatmap-panel", "domains-heatmap-panel", "visits-panel",
+	"energy-panel", "battery-panel", "energy-apps-panel", "energy-heatmap-panel",
+	"privacy-panel", "files-panel", "network-panel",
 	"system-panel", "blocks-panel", "dns-panel",
 }
 
@@ -89,9 +99,6 @@ var dashboardLayoutSpec = panelLayoutSpec{
 	valid: func(id string) bool { _, ok := tableVisibilityDefaults[id]; return ok },
 	widths: map[string]any{
 		"top-apps-panel": 6, "connection-summary-panel": 6,
-	},
-	heights: map[string]any{
-		"connection-summary-panel": 461,
 	},
 }
 

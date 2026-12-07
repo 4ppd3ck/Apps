@@ -137,7 +137,10 @@
 
   <!-- ============ Startup tab ============ -->
   <section id="tab-startup" hidden>
-    <p class="muted note" id="startupNote">These are <b>Launch Agents</b> — programs macOS may start when you log in. “Enabled at startup” describes the launch configuration, not whether a process is running now. Deactivating renames your user plist (reversible, no admin needed); activating restores and starts it. The Login Items shown in System Settings are managed by macOS itself and are not listed here. System-wide agents and daemons are read-only: they need an administrator.</p>
+    <p class="muted note" id="startupNote">These are <b>Launch Agents</b> — programs macOS may start when you log in. “Enabled at startup” describes the launch configuration, not whether a process is running now. Deactivating renames your user plist (reversible, no admin needed); activating restores and starts it. 📂 shows the plist in Finder; <b>Delete</b> moves the plist to the Trash (restorable) without touching the program it starts. <span class="chip review">⚠️ program not found</span> marks an agent whose app is gone — a leftover. The Login Items shown in System Settings are managed by macOS itself and are not listed here. System-wide agents and daemons live in root-owned <span class="mono">/Library</span>: deleting one asks for your administrator password, and Apple’s own are protected.</p>
+    <div class="toolbar">
+      <button id="startupReload" class="btn ghost small">↻ Refresh</button>
+    </div>
     <div class="rowline card-row" id="nudgeRow" hidden>
       <span class="grow"><b>Weekly buildup reminder</b><br>
         <span class="muted small">A local notification every Monday at 10:00 when safe-tier buildup crosses the threshold. Runs entirely on this machine.</span></span>
@@ -145,12 +148,11 @@
     </div>
     <h2>Your launch agents</h2>
     <div id="uaList"></div>
-    <h2>System-wide (read-only)</h2>
+    <h2>System-wide</h2>
     <div id="saList"></div>
   </section>
 
   <footer>
-    <p>wPurge separates buildup from your data. <b>safe</b> items are regenerable caches and are pre-selected; <b class="amber">review</b> items are never pre-checked. Cleaning moves files to the Trash — except Empty-the-Trash, which is permanent, review-only, and must run alone. Every session is journalled and restorable.</p>
     <p class="muted">🔒 Localhost-only, zero telemetry — nothing about your machine leaves it. Rules live in per-OS files: <code id="rulesFileNote">rules/</code> — edit and rescan, no rebuild needed. <button class="btn small ghost" id="trustBtn">What wPurge knows</button></p>
   </footer>
 </main>
@@ -166,6 +168,7 @@
   <p class="muted">Files are moved to the Trash (restorable from the journal — space frees when the Trash is emptied). Permanent rules are called out.</p>
   <div id="planList"></div>
   <div id="planWarn"></div>
+
   <div class="dialog-actions">
     <button class="btn ghost" id="cancelClean">Cancel</button>
     <button class="btn danger" id="confirmClean">Clean now</button>
@@ -188,6 +191,7 @@
     <h4 class="dlg-h">Biggest items</h4>
     <ul class="samples" id="ruleDlgSamples"></ul>
   </div>
+
   <div class="dialog-actions">
     <button class="btn ghost" id="ruleDlgClose">Close</button>
   </div>
@@ -223,7 +227,6 @@
   <p class="muted small">Point wPurge at any folder — an external drive, a project dir. Its <b>contents</b> are scanned as <b class="amber">review</b> (nothing pre-checked), the guardrails still apply inside, and the folder itself is never moved. Removed folders are not deleted — they just stop being scanned.</p>
   <div class="setting-row wrap">
     <button class="btn small primary" id="customFolderPick">📂 Choose folder…</button>
-    <span class="muted small">opens Finder / Explorer / the desktop dialog — the folder's contents are scanned as review</span>
   </div>
   <div id="customFolderList" class="extra-rules"></div>
 
@@ -236,6 +239,34 @@
   </div>
   <p class="muted small" id="rulesImportNote">Imported rules are not signature-pinned (you author them) — the guardrails still apply, and a rule id matching a built-in replaces it.</p>
 
+  <h4 class="dlg-h">Operation logs <span class="muted small" id="logsMeta"></span></h4>
+  <div class="setting-row wrap">
+    <select id="logRetention" aria-label="Auto-delete logs older than">
+      <option value="1">Delete after 1 day</option>
+      <option value="7">Delete after 7 days</option>
+      <option value="14">Delete after 14 days</option>
+      <option value="30">Delete after 30 days (default)</option>
+      <option value="90">Delete after 90 days</option>
+      <option value="0">Never auto-delete</option>
+    </select>
+    <button class="btn small ghost" id="logsClearBtn">🗑️ Delete all logs now</button>
+  </div>
+  <p class="muted small">Clean and uninstall logs stored in the app’s <code>logs/</code> folder. Retention changes apply on save; “Delete all logs now” takes effect immediately.</p>
+
+  <h4 class="dlg-h">Cleaning journal <span class="muted small" id="journalMeta"></span></h4>
+  <div class="setting-row wrap">
+    <select id="journalRetention" aria-label="Auto-delete journal entries older than">
+      <option value="1">Delete after 1 day</option>
+      <option value="7">Delete after 7 days</option>
+      <option value="14">Delete after 14 days</option>
+      <option value="30">Delete after 30 days (default)</option>
+      <option value="90">Delete after 90 days</option>
+      <option value="0">Never auto-delete</option>
+    </select>
+    <button class="btn small ghost" id="journalClearBtn">🗑️ Clear journal now</button>
+  </div>
+  <p class="muted small">Restore history stored in <code>~/.wpurge/journal.json</code> (separate from Trash). Retention changes apply on save; “Clear journal now” takes effect immediately.</p>
+
   <div class="dialog-actions">
     <span class="muted small grow" id="settingsDirtyNote" hidden>unsaved changes</span>
     <button class="btn primary" id="settingsApply" disabled>Apply</button>
@@ -245,8 +276,9 @@
 
 <dialog id="uninstallDialog">
   <h3 id="udTitle">Confirm uninstall</h3>
-  <p class="muted">The app bundle and its checked leftovers are moved to the Trash — restorable from the journal.</p>
+  <p class="muted" id="udText">The app bundle and its checked leftovers are moved to the Trash — restorable from the journal.</p>
   <div id="udList"></div>
+
   <div class="dialog-actions">
     <button class="btn ghost" id="udCancel">Cancel</button>
     <button class="btn danger" id="udGo">Uninstall</button>
@@ -256,6 +288,7 @@
 <dialog id="logDialog">
   <h3 id="logTitle">Working…</h3>
   <div id="logLines" class="log-lines" aria-live="polite"></div>
+
   <div class="dialog-actions">
     <button class="btn ghost" id="logClose">Close</button>
   </div>
@@ -274,6 +307,7 @@
     <li>The journal lives at <code id="trustJournal"></code>.</li>
     <li>Scans never send anything anywhere; every endpoint listed in the README runs on this machine, for this machine.</li>
   </ul>
+
   <div class="dialog-actions"><button class="btn primary" id="trustClose">Close</button></div>
 </dialog>
 

@@ -8,12 +8,15 @@ package main
  * and remove the whole set by moving it to the Trash (journalled).
  *
  * Startup: enumerate LaunchAgents/Daemons plists; user agents can be
- * activated/deactivated (bootout + rename to *.plist.disabled), system
- * ones are listed read-only because touching them needs an administrator.
+ * activated/deactivated (bootout + rename to *.plist.disabled) or deleted
+ * (their plist to the Trash, journalled). System ones can be shown in the
+ * file manager like any other, and deleted behind macOS's own
+ * administrator prompt.
  */
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -1103,27 +1106,53 @@ type StartupItem struct {
 	Active    bool   `json:"active"`
 	Scope     string `json:"scope"`          // user | system
 	Kind      string `json:"kind,omitempty"` // launchagent | runkey | startupfolder | autostart
+	// Row hints for the dashboard. ProgramMissing: the file the item starts
+	// is not on disk. Protected: Apple's own — never deleted here. CanReveal:
+	// a file the 📂 button can show. DeleteBlocked: why wPurge will not
+	// delete it ("" = it will).
+	ProgramMissing bool   `json:"programMissing,omitempty"`
+	Protected      bool   `json:"protected,omitempty"`
+	CanReveal      bool   `json:"canReveal,omitempty"`
+	DeleteBlocked  string `json:"deleteBlocked,omitempty"`
 }
 
 // listStartup dispatches per OS: LaunchAgents on macOS, XDG autostart on
 // Linux, Run keys and the Startup folder on Windows.
 func listStartup() []StartupItem {
+	var out []StartupItem
 	switch runtime.GOOS {
 	case "windows":
-		return listStartupWindows()
+		out = listStartupWindows()
 	case "linux":
-		return listStartupLinux()
+		out = listStartupLinux()
 	default:
-		return listStartupAgents()
+		out = listStartupAgents()
 	}
+	return decorateStartup(out)
 }
 
+// decorateStartup fills in the row hints that do not depend on how the
+// items were found; the handlers go through it too, so what the dashboard
+// offers is exactly what the endpoints accept.
+func decorateStartup(items []StartupItem) []StartupItem {
+	for i := range items {
+		items[i].CanReveal = filepath.IsAbs(items[i].Path)
+		items[i].Protected = items[i].Scope == "system" && strings.HasPrefix(strings.ToLower(items[i].Label), "com.apple.")
+		items[i].DeleteBlocked = startupDeleteRefusal(items[i])
+	}
+	return items
+}
+
+// systemAgentDirs are the root-owned startup locations macOS loads for
+// everyone; changing a file in them needs an administrator.
+var systemAgentDirs = []string{"/Library/LaunchAgents", "/Library/LaunchDaemons"}
+
 func listStartupAgents() []StartupItem {
-	home := homeDir()
 	scopes := []struct{ dir, scope string }{
-		{filepath.Join(home, "Library", "LaunchAgents"), "user"},
-		{"/Library/LaunchAgents", "system"},
-		{"/Library/LaunchDaemons", "system"},
+		{filepath.Join(homeDir(), "Library", "LaunchAgents"), "user"},
+	}
+	for _, dir := range systemAgentDirs {
+		scopes = append(scopes, struct{ dir, scope string }{dir, "system"})
 	}
 	var out []StartupItem
 	for _, sc := range scopes {
@@ -1137,6 +1166,7 @@ func listStartupAgents() []StartupItem {
 				Scope:  sc.scope,
 				Active: !strings.HasSuffix(p, ".disabled"),
 				Name:   filepath.Base(p),
+				Kind:   "launchagent",
 			}
 			if d, err := readPlist(p); err == nil {
 				if v, ok := d["Label"].(string); ok {
@@ -1161,6 +1191,7 @@ func listStartupAgents() []StartupItem {
 			if it.Label == "" {
 				it.Label = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), ".disabled"), ".plist")
 			}
+			it.ProgramMissing = startupProgramMissing(it.Program)
 			out = append(out, it)
 		}
 	}
@@ -1236,6 +1267,7 @@ func listStartupLinux() []StartupItem {
 			if it.Label == "" {
 				it.Label = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), ".disabled"), ".desktop")
 			}
+			it.ProgramMissing = startupProgramMissing(it.Program)
 			out = append(out, it)
 		}
 	}
@@ -1403,6 +1435,248 @@ func errString(err error) string {
 		return " (" + err.Error() + ")"
 	}
 	return ""
+}
+
+/* ---------- startup delete: the file to the Trash + journal ---------- */
+
+// startupProgramMissing reports whether the program an item starts is not on
+// disk. A Launch Agent outlives the app that installed it unless the
+// uninstaller was thorough, and nothing in the file says so — the row would
+// otherwise read like a live entry. (An app that runs translocated from
+// quarantine registers a path under AppTranslocation that expires with the
+// mount, so its agent reads as missing too until the app next launches.)
+func startupProgramMissing(program string) bool {
+	program = strings.TrimSpace(program)
+	if program == "" {
+		return false
+	}
+	if !filepath.IsAbs(program) {
+		_, err := exec.LookPath(program)
+		return err != nil
+	}
+	_, err := os.Stat(program)
+	return err != nil
+}
+
+// startupDeleteRefusal says why a startup item cannot be deleted through
+// wPurge; "" means its file can go to the Trash. One rule for the listing
+// (the dashboard hides the button) and the endpoint (which enforces it).
+func startupDeleteRefusal(it StartupItem) string {
+	return startupDeleteRefusalFor(runtime.GOOS, it)
+}
+
+// startupDeleteRefusalFor is the pure form, so every OS's rule is testable
+// on any OS. Only macOS has a password dialog to offer (runAppleShell), so
+// system-wide items stay read-only elsewhere.
+func startupDeleteRefusalFor(goos string, it StartupItem) string {
+	switch {
+	case !filepath.IsAbs(it.Path):
+		return "a Run-key value has no file to move to the Trash — use Deactivate"
+	case it.Protected:
+		return "Apple's own agents and daemons are not removed by wPurge"
+	case it.Scope != "user" && goos == "linux":
+		return "system-wide autostart entries (/etc/xdg/autostart) need an administrator — wPurge deletes only your own entries (~/.config/autostart)"
+	case it.Scope != "user" && goos == "windows":
+		return "machine-wide startup items need an administrator — wPurge deletes only your own"
+	}
+	return ""
+}
+
+// startupAgentLabel is the label launchd knows an agent's job by.
+func startupAgentLabel(it StartupItem) string {
+	if it.Label != "" {
+		return it.Label
+	}
+	return strings.TrimSuffix(filepath.Base(it.Path), ".plist")
+}
+
+// unloadStartupAgent boots an agent out of the user's launchd domain so it
+// stops now rather than at the next logout. A job that was never loaded is
+// not an error: launchd's complaint is only reported.
+func unloadStartupAgent(label string) string {
+	out, _ := exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).CombinedOutput()
+	return "bootout: " + strings.TrimSpace(string(out))
+}
+
+// startupRule is the journal's rule tag for a startup item, as the toggles use.
+func startupRule(it StartupItem) string {
+	switch it.Kind {
+	case "autostart":
+		return "autostart"
+	case "runkey", "startupfolder":
+		return "windows-startup"
+	}
+	return "launch-agent"
+}
+
+// handleStartupDelete moves a startup item's own file to the Trash — the
+// plist, autostart entry or shortcut, never the program it starts — and
+// journals it, so it is restorable. As everywhere, the requested path is
+// re-validated against a fresh scan before anything moves.
+func (s *server) handleStartupDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Path == "" {
+		fail(w, http.StatusBadRequest, "expected {\"path\": \"/absolute/file\"}")
+		return
+	}
+	items := listStartup()
+	var it *StartupItem
+	for i := range items {
+		if items[i].Path == req.Path {
+			it = &items[i]
+			break
+		}
+	}
+	if it == nil {
+		fail(w, http.StatusBadRequest, "startup item is not in the scanned list")
+		return
+	}
+	if reason := startupDeleteRefusal(*it); reason != "" {
+		fail(w, http.StatusForbidden, reason)
+		return
+	}
+	if reason := criticalReason(it.Path); reason != "" {
+		fail(w, http.StatusForbidden, reason)
+		return
+	}
+	trashDir := trashDirPath()
+	if err := os.MkdirAll(trashDir, 0o755); err != nil {
+		fail(w, http.StatusInternalServerError, fmt.Sprintf("cannot create trash directory: %v", err))
+		return
+	}
+	var size int64
+	if fi, err := os.Stat(it.Path); err == nil {
+		size = fi.Size()
+	}
+	darwin := runtime.GOOS == "darwin"
+	loaded := darwin && strings.HasSuffix(it.Path, ".plist")
+	var outputs []string
+	var dst string
+	var err error
+	if it.Scope == "user" {
+		if loaded {
+			outputs = append(outputs, unloadStartupAgent(startupAgentLabel(*it)))
+		}
+		dst, err = trashTo(trashDir, it.Path)
+	} else {
+		// the file leaves /Library first, so a cancelled password dialog
+		// leaves an active agent loaded exactly as it was
+		dst, err = adminTrashStartup(*it)
+		if err == nil && loaded {
+			outputs = append(outputs, unloadStartupAgent(startupAgentLabel(*it)))
+		}
+	}
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, errAdminCancelled) {
+			code = http.StatusBadRequest
+		}
+		fail(w, code, err.Error())
+		return
+	}
+	entry := JournalEntry{
+		ID:       fmt.Sprintf("e%d", time.Now().UnixNano()),
+		At:       time.Now().UTC().Format(time.RFC3339),
+		Action:   "startup-delete",
+		Name:     it.Label,
+		Commands: outputs,
+		Rules:    []string{startupRule(*it)},
+		Bytes:    size,
+		Files:    1,
+		Complete: true,
+	}
+	entry.Items = []JournalItem{{Path: it.Path, Trash: filepath.Base(dst)}}
+	s.saveJournal(entry)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": entry.ID,
+		"output": strings.Join(outputs, " | ")})
+}
+
+/* ---------- administrator prompt (the only privileged move wPurge makes) ---------- */
+
+// adminPromptTimeout bounds the wait for the administrator password dialog.
+const adminPromptTimeout = 10 * time.Minute
+
+var errAdminCancelled = errors.New("cancelled — nothing was changed")
+
+// runAppleShell runs one shell line through osascript — with administrator
+// privileges when admin is set, which is macOS's own password dialog; wPurge
+// itself never runs as root. The line is handed to the script as an
+// argument rather than embedded in its text, so a path needs only its
+// shell quoting and nothing is escaped twice.
+func runAppleShell(line string, admin bool) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), adminPromptTimeout)
+	defer cancel()
+	privileges := ""
+	if admin {
+		privileges = " with administrator privileges"
+	}
+	cmd := exec.CommandContext(ctx, "osascript",
+		"-e", "on run argv",
+		"-e", "do shell script (item 1 of argv)"+privileges,
+		"-e", "end run",
+		line)
+	out, err := cmd.CombinedOutput()
+	switch {
+	case ctx.Err() == context.DeadlineExceeded:
+		return "", errors.New("the administrator password dialog timed out — try again")
+	case err != nil && strings.Contains(string(out), "-128"):
+		return "", errAdminCancelled
+	case err != nil:
+		return "", errors.New(strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// shellQuote wraps s in single quotes for /bin/sh — the one quoting that
+// needs no second pass over spaces, dollar signs or backslashes.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// adminTrashStartup moves a system-wide agent's or daemon's plist into the
+// operator's Trash behind the administrator prompt (adminTrashLine is what
+// runs there). A name already in the Trash gets a unique one, as trashTo does.
+func adminTrashStartup(it StartupItem) (string, error) {
+	dst := filepath.Join(trashFilesDir(), filepath.Base(it.Path))
+	if _, err := os.Lstat(dst); err == nil {
+		dst = filepath.Join(trashFilesDir(), fmt.Sprintf("%s.d%d", filepath.Base(it.Path), time.Now().UnixNano()))
+	}
+	line := adminTrashLine(it.Path, dst, startupAgentLabel(it), os.Getuid(), os.Getgid())
+	if _, err := runAppleShell(line, true); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// adminTrashLine is the one privileged command deleting a system-wide
+// startup item runs. It first boots the job out of launchd's system domain
+// — a daemon would keep running until reboot otherwise; an agent was never
+// there, which is fine — then moves the file into the operator's Trash and
+// hands it to them, so it shows in their Trash and empties without a password.
+func adminTrashLine(src, dst, label string, uid, gid int) string {
+	return fmt.Sprintf("/bin/launchctl bootout %s >/dev/null 2>&1 || true; /bin/mv -f %s %s && /usr/sbin/chown %d:%d %s",
+		shellQuote("system/"+label), shellQuote(src), shellQuote(dst), uid, gid, shellQuote(dst))
+}
+
+// adminRestoreStartup is the way back: a plist that left /Library behind
+// the prompt returns as root's, as launchd expects to find it.
+func adminRestoreStartup(from, to string) error {
+	_, err := runAppleShell(adminRestoreLine(from, to), true)
+	return err
+}
+
+// adminRestoreLine is adminTrashLine's inverse.
+func adminRestoreLine(src, dst string) string {
+	return fmt.Sprintf("/bin/mv -f %s %s && /usr/sbin/chown 0:0 %s",
+		shellQuote(src), shellQuote(dst), shellQuote(dst))
+}
+
+// adminRestorable reports whether path is in a root-owned startup folder,
+// where a journal restore needs the administrator prompt as well.
+func adminRestorable(path string) bool {
+	return runtime.GOOS == "darwin" && contains(systemAgentDirs, filepath.Clean(filepath.Dir(path)))
 }
 
 /* ---------- app icons (Uninstall tab visuals) ---------- */
