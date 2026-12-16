@@ -38,11 +38,24 @@ import (
 // Provider is one named set of known networks.
 type Provider struct {
 	Name      string   `json:"name"`
+	Kind      string   `json:"kind,omitempty"` // "provider" (default) | "allow" | "threat"
 	Cidrs     []string `json:"cidrs"`
 	UpdatedAt float64  `json:"updated_at"`
 	Origin    string   `json:"origin"` // "fetch" (live source) | "seed" (bundled snapshot)
 	Source    string   `json:"source,omitempty"`
 	Error     string   `json:"error,omitempty"`
+}
+
+// normalizeFeedKind maps empty or unknown-default feed kinds to "provider".
+func normalizeFeedKind(k string) string {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "threat":
+		return "threat"
+	case "allow":
+		return "allow"
+	default:
+		return "provider"
+	}
 }
 
 // Source is one dynamic database. Formats (see ParseFeedColumn):
@@ -59,6 +72,7 @@ type Provider struct {
 // data/repos/<slug> and reads Path inside it; "file" reads the local Path.
 type Source struct {
 	Name      string `json:"name"`
+	Kind      string `json:"kind,omitempty"` // "" / "provider" | "allow" | "threat"
 	URL       string `json:"url,omitempty"`
 	Format    string `json:"format"`
 	Type      string `json:"type,omitempty"` // "" / "http" | "git" | "file"
@@ -294,7 +308,7 @@ func (it *IntelFeed) Refresh() {
 			}
 			sort.Strings(a.okUrls)
 			providers = append(providers, Provider{
-				Name: name, Cidrs: unionCidrs(lists), UpdatedAt: Now(),
+				Name: name, Kind: providerKindFor(name, sources), Cidrs: unionCidrs(lists), UpdatedAt: Now(),
 				Origin: "fetch", Source: strings.Join(a.okUrls, ", "),
 			})
 		case had:
@@ -310,7 +324,7 @@ func (it *IntelFeed) Refresh() {
 			// Everything failed on first fetch. Don't shadow a bundled seed
 			// with an empty error stub — the seed serves and errs has the detail.
 			if !seedNames[name] {
-				providers = append(providers, Provider{Name: name, Origin: "fetch", Error: errText(name, sources, errs)})
+				providers = append(providers, Provider{Name: name, Kind: providerKindFor(name, sources), Origin: "fetch", Error: errText(name, sources, errs)})
 			}
 		}
 	}
@@ -381,32 +395,69 @@ func (it *IntelFeed) rebuildNetsLocked() {
 	it.nets = nets
 }
 
+func providerKindFor(name string, sources []Source) string {
+	kind := "provider"
+	for _, s := range sources {
+		if s.Name != name {
+			continue
+		}
+		k := normalizeFeedKind(s.Kind)
+		if k == "threat" {
+			return "threat"
+		}
+		if k == "allow" {
+			kind = "allow"
+		}
+	}
+	return kind
+}
+
 // Lookup reports the provider whose range contains ip, if any. Overlapping
 // providers resolve deterministically: the most specific network wins
 // (longest prefix; ties go to the alphabetically first name).
 func (it *IntelFeed) Lookup(ipStr string) (string, bool) {
+	name, _, ok := it.LookupKind(ipStr)
+	return name, ok
+}
+
+// LookupKind reports the matching provider, its feed kind ("provider" | "allow" |
+// "threat"), and whether ip matched. Threat feeds take precedence over allow/provider
+// feeds when both cover an IP.
+func (it *IntelFeed) LookupKind(ipStr string) (string, string, bool) {
 	ip := net.ParseIP(strings.TrimSpace(ipStr))
 	if ip == nil {
-		return "", false
+		return "", "", false
 	}
 	it.mu.Lock()
 	defer it.mu.Unlock()
-	best, bestName := -1, ""
+	kinds := map[string]string{}
+	for _, p := range it.cache.Providers {
+		kinds[p.Name] = normalizeFeedKind(p.Kind)
+	}
+	best, bestName, bestKind := -1, "", ""
 	for name, nets := range it.nets {
+		k := kinds[name]
+		if k == "" {
+			k = "provider"
+		}
 		for _, n := range nets {
 			if !n.Contains(ip) {
 				continue
 			}
 			ones, _ := n.Mask.Size()
-			if ones > best || (ones == best && (bestName == "" || name < bestName)) {
-				best, bestName = ones, name
+			// Threat matches always take precedence over non-threat matches.
+			better := best < 0 ||
+				(k == "threat" && bestKind != "threat") ||
+				(k == bestKind && (ones > best || (ones == best && name < bestName)))
+			if better {
+				best, bestName, bestKind = ones, name, k
 			}
 		}
 	}
 	if best < 0 {
-		return "", false
+		return "", "", false
 	}
-	return bestName, true
+	return bestName, bestKind, true
 }
 
 func (it *IntelFeed) Cache() Cache {

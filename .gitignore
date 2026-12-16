@@ -1,20 +1,20 @@
-# Operating-system and editor noise
+# OS and editor noise
 .DS_Store
 Thumbs.db
 
-# Go build outputs (build.sh writes dist/<name>-<os>-<arch>/ …)
+# Build outputs (build.sh writes dist/<name>-<os>-<arch>/ ...)
 dist/
 
-# Runtime state — apps write stores to their own data/ dirs (SQLite,
-# alert baselines) and APPDECK_DATA at runtime; never ship them
-data/
+# Runtime state — apps write stores to <App>/data/ and logs/ at runtime
+# (anchored to app root so embedded seed assets like wGrid/cmd/wgrid/data/ ship)
+/*/data/
 *.db
 *.db-shm
 *.db-wal
 *.log
 logs/
 
-# Caches
+# Caches and dependencies
 __pycache__/
 *.pyc
 .cache/
@@ -24,18 +24,19 @@ node_modules/
 .env
 .env.*
 
-# Tests stay local (same convention as the other repos)
+# Tests stay local
 *_test.go
 
-# App binaries built into their folders by build.sh / folder mode
-# (apps.json points at ../Apps/<App>/<binary>; rebuildable, never ship)
-Descale/descale
-AppScopeMonitor/monitor
-Sentinel/sentinel
-RepoLens/repolens
-
-# Platform-specific Go binaries from local builds
-AppScopeMonitor/monitor-*
-Sentinel/sentinel-*
-Descale/descale-*
-RepoLens/repolens-*
+# Local app binaries built into app folders (rebuildable, never ship)
+wGauge/wgauge
+wGauge/wgauge-*
+wGrid/wgrid
+wGrid/wgrid-*
+wHawk/whawk
+wHawk/whawk-*
+wLens/wlens
+wLens/wlens-*
+wPurge/wpurge
+wPurge/wpurge-*
+wTower/wtower
+wTower/wtower-*

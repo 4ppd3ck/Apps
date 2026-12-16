@@ -7,7 +7,10 @@ package main
 // executable's own folder, or SPACELENS_ROOT; if none is found the UI
 // embedded by the root ui package answers, so a lone binary still works.
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -32,6 +35,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/scan", s.handleScan)
 	mux.HandleFunc("GET /api/scan/poll", s.handlePoll)
 	mux.HandleFunc("POST /api/scan/cancel", s.handleCancel)
+	mux.HandleFunc("POST /api/expand", s.handleExpand)
+	mux.HandleFunc("POST /api/hash", s.handleHash)
 	mux.HandleFunc("GET /api/roots", s.handleRoots)
 	mux.HandleFunc("POST /api/pick", s.handlePick)
 	mux.HandleFunc("POST /api/reveal", s.handleReveal)
@@ -130,8 +135,9 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Root  string   `json:"root"`  // single root (backward compatible)
-		Roots []string `json:"roots"` // one or more roots
+		Root     string   `json:"root"`     // single root (backward compatible)
+		Roots    []string `json:"roots"`    // one or more roots
+		Excludes []string `json:"excludes"` // optional exclude names/patterns
 	}
 	if !s.decodeJSON(w, r, &req) {
 		return
@@ -147,11 +153,62 @@ func (s *server) handleScan(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "root (directory path) required")
 		return
 	}
-	if err := s.scanner.Start(roots); err != nil {
+	if err := s.scanner.StartWithExcludes(roots, req.Excludes); err != nil {
 		s.fail(w, http.StatusConflict, err.Error())
 		return
 	}
 	s.json(w, map[string]any{"ok": true, "roots": roots})
+}
+
+func (s *server) handleExpand(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	p := strings.TrimSpace(req.Path)
+	if p == "" {
+		s.fail(w, http.StatusBadRequest, "path required")
+		return
+	}
+	children, ok := s.scanner.Expand(p)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "no residual items for path")
+		return
+	}
+	s.json(w, map[string]any{"children": children})
+}
+
+func (s *server) handleHash(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Paths) == 0 || len(req.Paths) > 60 {
+		s.fail(w, http.StatusBadRequest, "provide between 1 and 60 paths")
+		return
+	}
+	hashes := make(map[string]string, len(req.Paths))
+	for _, p := range req.Paths {
+		info, err := os.Lstat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err == nil {
+			hashes[p] = hex.EncodeToString(h.Sum(nil))
+		}
+	}
+	s.json(w, map[string]any{"hashes": hashes})
 }
 
 func (s *server) handlePoll(w http.ResponseWriter, r *http.Request) {

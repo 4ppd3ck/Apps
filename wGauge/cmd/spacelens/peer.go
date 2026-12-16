@@ -42,8 +42,10 @@ const launcherDefaultURL = "http://127.0.0.1:9090"
 // launcherURL is the AppDeck dashboard base: APPDECK_LAUNCHER_URL when the
 // launcher injected it, the well-known default otherwise.
 func launcherURL() string {
-	if v := os.Getenv("APPDECK_LAUNCHER_URL"); v != "" {
-		return strings.TrimRight(v, "/")
+	for _, env := range []string{"APPDECK_LAUNCHER_URL", "APPDECK_BUS_URL"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return strings.TrimRight(v, "/")
+		}
 	}
 	return launcherDefaultURL
 }

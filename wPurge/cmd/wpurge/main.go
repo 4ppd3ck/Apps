@@ -182,7 +182,19 @@ type Report struct {
 	// (build output, indexes) vs fetched again from the internet
 	RebuildBytes  int64 `json:"rebuildBytes"`
 	DownloadBytes int64 `json:"downloadBytes"`
-	DurationMs    int64 `json:"durationMs"`
+	DurationMs int64 `json:"durationMs"`
+	// the Trash / Recycle Bin as the last scan saw it — the clean bar's bin
+	// info; not part of the reclaimable totals
+	Bin BinInfo `json:"bin"`
+}
+
+// BinInfo is the bin's content from the scan's own Empty-bin rule result.
+type BinInfo struct {
+	Noun     string `json:"noun"` // Trash | Recycle Bin
+	Bytes    int64  `json:"bytes"`
+	Items    int    `json:"items"`
+	Readable bool   `json:"readable"` // false: the size is unknown (Reason says why)
+	Reason   string `json:"reason,omitempty"`
 }
 
 type JournalItem struct {
@@ -300,6 +312,7 @@ func serve(args []string) error {
 	mux.HandleFunc("POST /api/scan", srv.handleScan)
 	mux.HandleFunc("GET /api/scan/poll", srv.handleScanPoll)
 	mux.HandleFunc("POST /api/clean", srv.handleClean)
+	mux.HandleFunc("POST /api/trash/empty", srv.handleEmptyBin)
 	mux.HandleFunc("GET /api/journal", srv.handleJournal)
 	mux.HandleFunc("POST /api/restore", srv.handleRestore)
 	mux.HandleFunc("GET /api/apps", srv.handleApps)
@@ -1371,8 +1384,9 @@ func (s *server) buildReport(results []RuleResult, at time.Time, durationMs int6
 		Rules:       results,
 		DurationMs:  durationMs,
 	}
+	rep.Bin = binInfo(results, binNounFor(runtime.GOOS))
 	for _, res := range results {
-		if res.Status != "ok" {
+		if res.Status != "ok" || isBinRule(res) {
 			continue
 		}
 		rep.TotalBytes += res.SizeBytes

@@ -9,36 +9,51 @@
 <body>
   <header class="top">
     <div class="title-row">
-      <h1>🔭 <span>wGauge</span> <small class="ver"></small></h1>
-      <button id="themeBtn" class="btn ghost small-btn" title="Toggle light/dark theme">🌙</button>
+      <h1>🔭 <span>wGauge</span></h1>
+      <div class="title-actions">
+        <button id="exportBtn" class="btn ghost small-btn" title="Export scan summary as CSV" hidden>⬇ Export</button>
+        <button id="settingsBtn" class="btn ghost small-btn" title="Settings: colors, age thresholds &amp; excluded folders">⚙ Settings</button>
+        <button id="themeBtn" class="btn ghost small-btn" title="Toggle light/dark theme">🌙</button>
+      </div>
     </div>
     <p class="sub">What's eating your disk — browse freely; deleting moves to the OS Trash, nothing is lost for good.</p>
     <div class="controls">
       <select id="rootSel" aria-label="Scan location"></select>
       <button id="addBtn" class="btn ghost" title="Add this location to the multi-scan list">＋ Add</button>
+      <button id="excludeBtn" class="btn ghost" title="Configure folders/patterns to skip during scan">🚫 Excludes</button>
       <button id="scanBtn" class="btn">Scan</button>
       <button id="cancelBtn" class="btn ghost" hidden>Stop</button>
-      <span id="progress" class="progress muted" aria-live="polite"></span>
     </div>
-    <p id="scanScope" class="scan-scope muted" aria-live="polite"></p>
+    <div id="scanBar" class="scan-bar" hidden><div class="scan-bar-fill"></div></div>
+    <div class="scope-row">
+      <p id="scanScope" class="scan-scope muted" aria-live="polite"></p>
+      <div id="diskGauge" class="disk-gauge" hidden>
+        <span id="diskText" class="muted small mono"></span>
+        <span class="disk-track"><span id="diskFill" class="disk-fill"></span></span>
+      </div>
+    </div>
     <div id="chips" class="chips" hidden></div>
   </header>
 
   <main class="main">
     <section class="chart-wrap">
-      <div id="views" class="views" role="tablist" aria-label="Chart view">
-        <button id="sunTab" class="btn ghost active" data-view="sun" role="tab" aria-controls="chartPanel" aria-selected="true" tabindex="0">☀ Sunburst</button>
-        <button id="treemapTab" class="btn ghost" data-view="treemap" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">▦ Treemap</button>
-        <button id="barsTab" class="btn ghost" data-view="bars" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">≡ Bars</button>
+      <div class="chart-toolbar">
+        <div id="views" class="views" role="tablist" aria-label="Chart view">
+          <button id="sunTab" class="btn ghost active" data-view="sun" role="tab" aria-controls="chartPanel" aria-selected="true" tabindex="0">☀ Sunburst</button>
+          <button id="treemapTab" class="btn ghost" data-view="treemap" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">▦ Treemap</button>
+          <button id="barsTab" class="btn ghost" data-view="bars" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">≡ Bars</button>
+        </div>
+        <button id="colorModeBtn" class="btn ghost small-btn" title="Switch between branch colors and file-age colors">🎨 Branch</button>
       </div>
-      <p class="chart-hint" id="chartHint">Select a folder to zoom in · click the center or a breadcrumb to go back · hover for sizes. For keyboard navigation, switch to Bars.</p>
+      <div id="ageLegend" class="age-legend" hidden></div>
+      <p class="chart-hint" id="chartHint">Click a folder to zoom · right-click for actions · click center or Backspace to go up · 1/2/3 switch views.</p>
       <div class="chart-area" role="tabpanel" id="chartPanel" tabindex="0" aria-labelledby="sunTab">
         <canvas id="sun" width="900" height="900" aria-label="Interactive disk usage chart. Switch to Bars for keyboard-accessible navigation."></canvas>
         <div id="bars" class="bars" hidden></div>
         <div id="center" class="center" hidden>
           <div id="centerName" class="center-name"></div>
           <div id="centerSize" class="center-size"></div>
-          <div id="centerHint" class="center-hint muted"></div>
+          <div id="centerHint" class="center-hint"></div>
         </div>
         <div id="tip" class="tip" hidden></div>
       </div>
@@ -49,8 +64,20 @@
       <div class="sel" id="sel">
         <p class="muted" id="selEmpty">Choose a location and scan to see folder sizes, navigate into large folders, and reveal or safely trash items.</p>
       </div>
-      <h3>Biggest files <span class="muted small" id="bigMeta"></span></h3>
+      <div class="search-wrap">
+        <input id="searchInput" type="search" class="search-input" placeholder="Search files & folders (press /)…" aria-label="Search scanned files and folders">
+      </div>
+      <div class="side-head">
+        <div id="sideTabs" class="side-tabs" role="tablist" aria-label="Side panel view">
+          <button class="side-tab active" data-tab="big" role="tab" aria-selected="true">Biggest <span class="muted small" id="bigMeta"></span></button>
+          <button class="side-tab" data-tab="types" role="tab" aria-selected="false">File types</button>
+          <button class="side-tab" data-tab="dupes" role="tab" aria-selected="false">Duplicates <span class="muted small" id="dupeMeta"></span></button>
+        </div>
+        <button id="bigScopeBtn" class="btn ghost small-btn" title="Toggle between entire scan and current folder" hidden>All scan</button>
+      </div>
       <div id="bigList" class="big-list"></div>
+      <div id="typesList" class="big-list" hidden></div>
+      <div id="dupesList" class="big-list" hidden></div>
     </aside>
   </main>
 
@@ -70,6 +97,78 @@
     </div>
   </dialog>
 
+  <dialog id="settingsDlg" class="dlg" aria-labelledby="settingsTitle">
+    <div class="dlg-head">
+      <h3 id="settingsTitle">⚙ Settings</h3>
+      <button id="settingsReset" class="btn ghost small-btn" type="button">Reset defaults</button>
+    </div>
+
+    <div class="set-section">
+      <h4>Branch Mode Palette</h4>
+      <div class="set-head-row">
+        <span class="muted small">Color scheme used when viewing in 🎨 Branch mode.</span>
+        <select id="branchPalette" class="pal-select" aria-label="Branch color palette">
+          <option value="default">Default</option>
+          <option value="cb">Colorblind-Safe (Okabe-Ito)</option>
+          <option value="hc">High Contrast</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="set-section">
+      <h4>Age Mode (<code>mtime</code>) Colors &amp; Thresholds</h4>
+      <p class="muted small">Configure the day thresholds and colors used when viewing in 🕒 Age mode.</p>
+      <div class="age-grid">
+        <label class="age-row">
+          <input type="color" id="ageC0" value="#e4572e" aria-label="Recent color">
+          <span>Recent (&lt;</span>
+          <input type="number" id="ageD0" min="1" max="3650" value="7" class="num-in">
+          <span>days)</span>
+        </label>
+        <label class="age-row">
+          <input type="color" id="ageC1" value="#e09f3e" aria-label="Medium color">
+          <span>Medium (&lt;</span>
+          <input type="number" id="ageD1" min="2" max="3650" value="30" class="num-in">
+          <span>days)</span>
+        </label>
+        <label class="age-row">
+          <input type="color" id="ageC2" value="#38a3a5" aria-label="Older color">
+          <span>Older (&lt;</span>
+          <input type="number" id="ageD2" min="3" max="3650" value="180" class="num-in">
+          <span>days)</span>
+        </label>
+        <label class="age-row">
+          <input type="color" id="ageC3" value="#3e6b9c" aria-label="Stale color">
+          <span>Stale (≥</span>
+          <span id="ageD3Label" class="mono">180</span>
+          <span>days)</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="set-section" id="settingsExcludes">
+      <div class="set-head-row">
+        <h4>Excluded Folders &amp; Patterns</h4>
+        <button id="exPickBtn" class="btn ghost small-btn" type="button">📁 Pick folder…</button>
+      </div>
+      <p class="muted small">wGauge skips these folders and patterns during scans.</p>
+      <div class="ex-presets-row">
+        <label class="ex-chip"><input type="checkbox" class="ex-preset" value=".git"> .git</label>
+        <label class="ex-chip"><input type="checkbox" class="ex-preset" value="node_modules"> node_modules</label>
+        <label class="ex-chip"><input type="checkbox" class="ex-preset" value=".cache"> .cache</label>
+        <label class="ex-chip"><input type="checkbox" class="ex-preset" value="DerivedData"> DerivedData</label>
+        <label class="ex-chip"><input type="checkbox" class="ex-preset" value=".Trash"> .Trash</label>
+      </div>
+      <input id="excludeInput" type="text" class="ex-input" placeholder="Custom patterns (comma-separated, e.g. *.iso, tmp)" aria-label="Custom exclude patterns">
+      <div id="exFolderChips" class="chips" hidden></div>
+    </div>
+
+    <div class="dlg-actions">
+      <button id="settingsClose" class="btn" type="button">Done</button>
+    </div>
+  </dialog>
+
+  <div id="ctxMenu" class="ctx-menu" hidden role="menu"></div>
   <div id="toast" class="toast" role="status" hidden></div>
   <script src="js/app.js"></script>
 </body>

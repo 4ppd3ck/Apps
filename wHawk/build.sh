@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh — build Sentinel.
+# build.sh — build wHawk.
 #
 #   ./build.sh                    host binary only — whawk[.exe] beside
 #                                 go.mod, the name AppDeck launches/imports

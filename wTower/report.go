@@ -188,17 +188,26 @@ func BuildSiteTime(ctx *Ctx, since float64, scope string) ([]SiteTimeRow, error)
 	sites := map[string]*siteAgg{}
 	ensureSite := func(dest, app string, connections int64, seconds float64) *siteAgg {
 		cc, domain, org := siteNameOf(dest)
-		agg, ok := sites[domain]
+		label := siteLabelOf(domain)
+		// IPs with no reverse-DNS record (most CDN/cloud nodes) would
+		// show as a bare address — the geo org ("Alibaba.com LLC",
+		// "Fastly, Inc.") is the honest name the internet does publish.
+		if domain == dest && org != "" && label == "" {
+			label = org
+		}
+		siteKey := domain
+		if label != "" {
+			siteKey = label
+		}
+		agg, ok := sites[siteKey]
 		if !ok {
 			agg = &siteAgg{apps: map[string]*AppSpanRow{}, first: true}
-			agg.row = SiteTimeRow{Domain: domain, Label: siteLabelOf(domain), CC: cc}
-			// IPs with no reverse-DNS record (most CDN/cloud nodes) would
-			// show as a bare address — the geo org ("Alibaba.com LLC",
-			// "Fastly, Inc.") is the honest name the internet does publish.
-			if domain == dest && org != "" && agg.row.Label == "" {
-				agg.row.Label = org
+			rowDom := domain
+			if domain == dest && label != "" {
+				rowDom = label
 			}
-			sites[domain] = agg
+			agg.row = SiteTimeRow{Domain: rowDom, Label: label, CC: cc}
+			sites[siteKey] = agg
 		}
 		if agg.row.CC == "" {
 			agg.row.CC = cc

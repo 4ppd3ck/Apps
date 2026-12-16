@@ -388,8 +388,10 @@ func (e *Engine) dispatch(findings []Finding) {
 		if alert != nil && reNotify && !autoAck {
 			applyAutoResponse(e.ruleSet(), e.intel, e.monitor, e.store, alert)
 		}
-		// what the user chose to be told about — pop-up and webhook alike
-		if alert != nil && reNotify && notify.Notifies(f.Severity) {
+		// what the user chose to be told about — pop-up and webhook alike.
+		// The snooze silences both, but the alert still records and shows:
+		// muting is "don't interrupt me", not "don't watch".
+		if alert != nil && reNotify && notify.Notifies(f.Severity) && !notify.MutedNow() {
 			if notify.Desktop {
 				notifyUser(alert, notify.Sound)
 			}

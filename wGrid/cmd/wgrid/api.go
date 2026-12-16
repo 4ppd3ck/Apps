@@ -34,8 +34,13 @@ func (s *server) handleNetworks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleIntelLookup(w http.ResponseWriter, r *http.Request) {
-	provider, known := s.feed.Lookup(r.URL.Query().Get("ip"))
-	writeJSON(w, http.StatusOK, map[string]any{"known": known, "provider": provider})
+	provider, kind, known := s.feed.LookupKind(r.URL.Query().Get("ip"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"known":    known,
+		"provider": provider,
+		"kind":     kind,
+		"threat":   kind == "threat",
+	})
 }
 
 func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {

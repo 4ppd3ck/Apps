@@ -50,39 +50,16 @@
                 title="add an http(s), git or file feed">+ add source</button>
       </div>
     </div>
-    <div id="intel-add-form" class="head-controls" style="display:none; padding: 8px 14px;">
-      <input class="filter" id="intel-src-name" placeholder="provider name, e.g. Telegram" style="width:11em">
-      <select id="intel-src-type" class="filter" title="where the feed lives">
-        <option value="http" selected>http(s) url</option>
-        <option value="git">git repo</option>
-        <option value="file">local file</option>
-      </select>
-      <input class="filter" id="intel-src-url" placeholder="url of the feed" style="width:16em">
-      <input class="filter" id="intel-src-path" placeholder="path inside repo / local file" style="width:15em;display:none">
-      <select id="intel-src-format" class="filter" title="feed format">
-        <option value="text" selected>text (one CIDR per line)</option>
-        <option value="goog">Google ipranges JSON</option>
-        <option value="aws">AWS ip-ranges JSON</option>
-        <option value="ms365">Microsoft 365 endpoints</option>
-        <option value="github-meta">GitHub meta</option>
-        <option value="fastly">Fastly IP list</option>
-        <option value="csv">CSV (network column)</option>
-      </select>
-      <button id="intel-src-save" class="btn primary" type="button">add</button>
-      <button id="intel-src-cancel" class="btn ghost" type="button">cancel</button>
-    </div>
-    <div id="intel-summary" class="panel-foot"><span class="dim">feed state pending&hellip;</span></div>
+    <div id="intel-summary" class="panel-sub"><span class="dim">feed state pending&hellip;</span></div>
     <div class="tbl-wrap">
       <table id="tbl-intel-sources">
         <thead><tr>
-          <th>Provider</th><th>Source</th><th>Format</th><th>Kind</th><th>Status</th><th></th>
+          <th style="width:24%">Provider</th><th style="width:36%">Source</th><th style="width:12%">Format</th><th style="width:10%">Kind</th><th style="width:10%">Status</th><th style="width:60px"></th>
         </tr></thead>
         <tbody><tr><td colspan="6" class="dim">no intel sources configured</td></tr></tbody>
       </table>
     </div>
-    <div class="panel-foot">the feed publishes the network ranges of well-known providers (Google, Cloudflare, Apple&hellip;);
-      wHawk labels or calms alerts on known endpoints, and wTower's Blocked panel can block a whole
-      provider from the same tables. <b>Cloud-hosting feeds (AWS/Azure/GCP customer space) are
+    <div class="panel-foot"><b>Cloud-hosting feeds (AWS/Azure/GCP customer space) are
       deliberately not defaults</b> — arbitrary customer workloads live there.</div>
   </section>
 
@@ -95,26 +72,83 @@
         <span id="appsMeta" class="dim"></span>
       </div>
     </div>
-    <div id="appsErr" class="panel-foot" style="display:none; color:var(--amber)"></div>
+    <div id="appsErr" class="panel-sub" style="display:none; color:var(--amber)"></div>
     <div class="tbl-wrap">
       <table id="tbl-apps">
         <thead><tr>
-          <th>Vendor</th><th>Installed apps</th><th>Database</th><th>Status</th><th></th>
+          <th style="width:18%">Vendor</th><th style="width:25%">Installed apps</th><th style="width:29%">Database</th><th style="width:12%">Status</th><th style="width:144px"></th>
         </tr></thead>
         <tbody><tr><td colspan="5" class="dim">not scanned yet</td></tr></tbody>
       </table>
     </div>
     <div class="panel-foot" id="apps-unmatched"></div>
-    <div class="panel-foot">scans the apps wPurge reports installed and matches them against a catalog of
-      official vendor IP databases; adding one feeds its ranges to wHawk. Apps wPurge no longer
-      sees (leftovers) are handled by wPurge's own Traces tab, and there is no DNS step —
-      domain-level blocking lives in wTower's DNS shield.</div>
+    <div class="panel-foot">Adding a vendor feeds its ranges to wHawk. Leftover apps are handled
+      by wPurge's Traces tab, and domain-level blocking lives in wTower's DNS shield.</div>
   </section>
 
   <footer>
     <p class="muted">🔒 Localhost-only, zero telemetry — feeds are fetched from their publishers and served to local peers, nothing about your machine leaves it.</p>
   </footer>
 </main>
+
+<div id="intel-add-form" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="intel-modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="intel-modal-title">Add intel source</h3>
+      <button id="intel-src-close" class="btn ghost" type="button" style="padding:4px 10px" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-grid">
+        <div class="modal-row">
+          <label for="intel-src-name">Provider / feed name</label>
+          <input class="filter" id="intel-src-name" placeholder="e.g. Telegram or C2Feed">
+        </div>
+        <div class="modal-row">
+          <label for="intel-src-kind">Classification</label>
+          <select id="intel-src-kind" class="filter" title="feed classification">
+            <option value="provider" selected>provider (known-good)</option>
+            <option value="allow">allow (trusted)</option>
+            <option value="threat">threat (C2 / malware / Tor)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-grid">
+        <div class="modal-row">
+          <label for="intel-src-type">Source type</label>
+          <select id="intel-src-type" class="filter" title="where the feed lives">
+            <option value="http" selected>http(s) url</option>
+            <option value="git">git repo</option>
+            <option value="file">local file</option>
+          </select>
+        </div>
+        <div class="modal-row">
+          <label for="intel-src-format">Feed format</label>
+          <select id="intel-src-format" class="filter" title="feed format">
+            <option value="text" selected>text (one CIDR per line)</option>
+            <option value="goog">Google ipranges JSON</option>
+            <option value="aws">AWS ip-ranges JSON</option>
+            <option value="ms365">Microsoft 365 endpoints</option>
+            <option value="github-meta">GitHub meta</option>
+            <option value="fastly">Fastly IP list</option>
+            <option value="csv">CSV (network column)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-row">
+        <label for="intel-src-url">Feed URL</label>
+        <input class="filter" id="intel-src-url" placeholder="https://example.com/cidrs.txt">
+      </div>
+      <div class="modal-row" id="intel-src-path-row" style="display:none">
+        <label for="intel-src-path">Path (inside git repo or local file)</label>
+        <input class="filter" id="intel-src-path" placeholder="path/to/list.txt">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="intel-src-cancel" class="btn ghost" type="button">Cancel</button>
+      <button id="intel-src-save" class="btn primary" type="button">Add source</button>
+    </div>
+  </div>
+</div>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

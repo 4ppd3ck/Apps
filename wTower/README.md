@@ -8,10 +8,10 @@ to the internet (and where)?*, and *how do I block them?* — all on one page, a
 machine, nothing sent anywhere. (The host watchdog lives in the companion **wHawk** app and the
 known-IP intel feed in **wGrid** — both split back out.)
 
-| | |
-|---|---|
-| ![Dashboard overview](docs/screenshots/dashboard.png) | ![Privacy events](docs/screenshots/privacy.png) |
-| ![File access tracing](docs/screenshots/files.png) | ![Blocked connections](docs/screenshots/blocked.png) |
+| | | |
+|---|---|---|
+| ![Dashboard overview](docs/screenshots/dashboard.png) | ![Privacy events](docs/screenshots/privacy.png) | ![File access tracing](docs/screenshots/files.png) |
+| ![Blocked connections](docs/screenshots/blocked.png) | ![Battery & power](docs/screenshots/battery.png) | |
 
 *(Screenshots were taken on a demo machine — `demo-mac`, user `demo`. Example IPs use the
 documentation ranges `203.0.113.x`.)*

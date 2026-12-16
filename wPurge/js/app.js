@@ -177,7 +177,7 @@ function showTab(t) {
   for (const name of ['buildup', 'uninstall', 'traces', 'startup']) {
     document.getElementById('tab-' + name).hidden = name !== t;
   }
-  $('#cleanbar').hidden = t !== 'buildup' || selected.size === 0;
+  $('#cleanbar').hidden = t !== 'buildup' || !report;
   if (t === 'uninstall') loadApps();
   if (t === 'traces') showTracePane(localStorage.getItem('wpurge.tracesPane') || 'cleanup');
   if (t === 'startup') loadStartup();
@@ -424,14 +424,21 @@ function compBarHTML() {
   if (report.downloadBytes > 0) segs.push({ cls: 'seg-download', label: 'Re-downloads', bytes: report.downloadBytes });
   if (report.reviewBytes > 0) segs.push({ cls: 'seg-review', label: 'Review only', bytes: report.reviewBytes });
   const classified = segs.reduce((n, s) => n + s.bytes, 0);
-  if (!classified) return '';
+  // the bin is not reclaimable buildup — it is what cleaning (and the
+  // operator) already threw away — but it is disk the Empty bin button
+  // can free, so it gets its own segment. Left out when unmeasured.
+  const bin = report.bin;
+  const trash = bin && bin.readable && bin.bytes > 0 ? bin.bytes : 0;
+  if (trash) segs.push({ cls: 'seg-trash', label: '🗑️ In the ' + bin.noun, bytes: trash });
+  if (!classified && !trash) return '';
   if (free > 0) segs.push({ cls: 'seg-free', label: 'Free space', bytes: free });
-  const barTotal = classified + free;
+  const barTotal = classified + trash + free;
   const shareOf = b => b * 100 / barTotal;
-  const basis = free > 0 ? 'reclaimable + free' : 'reclaimable';
+  const basis = ['reclaimable', trash ? 'the ' + bin.noun : '', free > 0 ? 'free space' : ''].filter(Boolean).join(' + ');
+  const trashPart = trash ? ` + ${fmtBytes(trash)} in the ${bin.noun}` : '';
   const intro = free > 0
-    ? `Reclaimable ${fmtBytes(classified)} + ${fmtBytes(free)} free: `
-    : `Reclaimable ${fmtBytes(classified)}: `;
+    ? `Reclaimable ${fmtBytes(classified)}${trashPart} + ${fmtBytes(free)} free: `
+    : `Reclaimable ${fmtBytes(classified)}${trashPart}: `;
   return `
     <div class="diskbar" role="img"
          aria-label="${intro}${segs.map(s => `${s.label} ${fmtBytes(s.bytes)}`).join(', ')}">
@@ -444,12 +451,14 @@ function compBarHTML() {
 
 function render() {
   const isForeign = r => r.status === 'unavailable' && (r.reason || '').includes('different OS/arch');
-  const ok = report.rules.filter(r => r.status === 'ok' || r.status === 'command');
+  // the bin rule is the bar's Empty bin button, never a card
+  const rules = report.rules.filter(r => !isBinRule(r));
+  const ok = rules.filter(r => r.status === 'ok' || r.status === 'command');
   const groups = { rebuild: [], download: [], safe: [], review: [] };
   ok.forEach(r => groups[groupOf(r)].push(r));
-  const blocked = report.rules.filter(r => r.status === 'blocked');
+  const blocked = rules.filter(r => r.status === 'blocked');
   // Rules for another OS are config, not skips — keep them out of the UI.
-  const others = report.rules.filter(r => r.status !== 'ok' && r.status !== 'command' && r.status !== 'blocked' && !isForeign(r));
+  const others = rules.filter(r => r.status !== 'ok' && r.status !== 'command' && r.status !== 'blocked' && !isForeign(r));
 
   // One summary panel: the composition bar on top (compBarHTML — verdict
   // segments plus the disk's free space), the reclaimable hero line, then
@@ -469,7 +478,7 @@ function render() {
     ${compbar ? `<div class="sum-disk" id="sumDisk">${compbar}</div>` : ''}
     <div class="sumhero">
       <span class="v">${fmtBytes(report.totalBytes)}</span>
-      <span class="k">reclaimable · ${report.totalFiles.toLocaleString()} files · ${report.rules.filter(r => r.status === 'ok').length} rules with buildup</span>
+      <span class="k">reclaimable · ${report.totalFiles.toLocaleString()} files · ${ok.length} rule${ok.length === 1 ? '' : 's'} with buildup</span>
     </div>
     ${verdicts ? `<div class="sum-verdicts">${verdicts}</div>` : ''}
   </div>`;
@@ -513,8 +522,8 @@ function render() {
   }
   $('#results').innerHTML = html;
   $('#results').hidden = false;
-  $('#buildupFilter').hidden = report.rules.length === 0;
-  $('#vgCollapseAll').hidden = $('#vgExpandAll').hidden = report.rules.length === 0;
+  $('#buildupFilter').hidden = rules.length === 0;
+  $('#vgCollapseAll').hidden = $('#vgExpandAll').hidden = rules.length === 0;
   applyBuildupFilter();
 
   // remember each group's collapsed/expanded state across renders
@@ -646,8 +655,73 @@ function updateBar() {
     const r = report && report.rules.find(x => x.id === id);
     if (r && (r.status === 'ok' || r.status === 'command')) { bytes += r.sizeBytes; n++; }
   }
-  $('#cleanbar').hidden = tab !== 'buildup' || n === 0;
-  $('#cleanSummary').textContent = `${n} rule${n === 1 ? '' : 's'} selected · ${fmtBytes(bytes)}`;
+  // the bar stays up after any scan, so Empty bin is reachable with
+  // nothing selected (e.g. right after a clean, when the space is still
+  // sitting in the bin)
+  $('#cleanbar').hidden = tab !== 'buildup' || !report;
+  const bin = (report && report.bin) || {};
+  $('#cleanSummary').textContent = `${n} rule${n === 1 ? '' : 's'} selected · ${fmtBytes(bytes)} · ${binInfoText()}`;
+  // the full access hint rides on hover — it is too long for the bar
+  $('#cleanSummary').title = (!bin.readable && bin.reason) || '';
+}
+
+// The bin has its own button on the bar and stays out of the rule cards:
+// it is permanent, and its content is mostly what earlier cleans moved.
+const isBinRule = r => r.category === 'Trash' && (r.action === 'delete' || r.permanent);
+const binNoun = () => navigator.platform.includes('Win') ? 'Recycle Bin' : 'Trash';
+
+// binInfoText is the bar's bin segment: the size when the bin could be
+// measured, otherwise why not.
+function binInfoText() {
+  const b = report && report.bin;
+  if (!b || !b.noun) return '';
+  if (b.readable) return `${fmtBytes(b.bytes)} in the ${esc(b.noun)}`;
+  if (/Recycle/.test(b.noun)) return esc(b.noun);
+  return `${esc(b.noun)} unreadable`;
+}
+
+function openEmptyBin() {
+  const btn = $('#emptyBinBtn');
+  btn.disabled = true;
+  api('/api/trash/empty', { confirm: false })
+    .then(({ plan: p }) => {
+      if (p.status === 'ok' && !p.fileCount) { toast(`The ${binNoun()} is already empty.`); return; }
+      document.querySelectorAll('.ebNoun').forEach(el => { el.textContent = binNoun(); });
+      $('#ebAmount').textContent = p.status === 'command'
+        ? 'everything it holds'
+        : `${p.fileCount.toLocaleString()} item${p.fileCount === 1 ? '' : 's'} · ${fmtBytes(p.sizeBytes)}`;
+      $('#ebScope').textContent = p.status === 'command' ? `It runs: ${p.reason.replace(/^runs: /, '')}` : '';
+      const dlg = $('#emptyBinDialog');
+      dlg.returnValue = '';
+      dlg.showModal();
+    })
+    .catch(e => toast('Empty bin: ' + e.message, true))
+    .finally(() => { btn.disabled = false; });
+}
+
+async function doEmptyBin() {
+  const btn = $('#emptyBinBtn');
+  btn.disabled = true;
+  const box = logOpen(`Emptying the ${binNoun()}…`);
+  try {
+    const res = await api('/api/trash/empty', { confirm: true });
+    logRender(box, res.log);
+    const failed = (res.failed || []).length;
+    let msg = `Emptied the ${binNoun()}`;
+    if (res.files) msg += ` · ${res.files} items · ${fmtBytes(res.bytes)} permanently deleted`;
+    if (res.husks) msg += ` · ${res.husks} empty folder${res.husks === 1 ? '' : 's'} removed`;
+    if (failed) msg += ` · ${failed} failed`;
+    logDone(failed ? 'Empty bin finished (with failures)' : 'Empty bin finished', box, msg);
+    toast(msg, failed > 0);
+    loadJournalCount();
+    scan();
+  } catch (e) {
+    if (e.payload && e.payload.log) logRender(box, e.payload.log);
+    logDone('Empty bin failed', box, e.message);
+    toast('Empty bin failed: ' + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function deselectAll() {
@@ -762,6 +836,7 @@ async function restoreEntry(id) {
 /* ---------- Uninstall tab ---------- */
 
 let appsCache = null;
+const leftoversCache = new Map();
 // The Uninstall tab splits by install scope: "system" (/Applications,
 // ~/Applications) and "appdeck" (AppDeck-managed apps). The choice persists.
 let uninstallScope = localStorage.getItem('wpurge.uninstallScope') === 'appdeck'
@@ -856,20 +931,189 @@ function renderApps() {
       const all = document.querySelectorAll('#appsList .app-check');
       $('#appsAll').checked = all.length > 0 && [...all].every(c => c.checked);
       updateAppsBar();
+      syncAppDetailFromSelection();
     }));
   $('#appsAll').checked = list.length > 0 && list.every(a => appSelected.has(a.path));
   updateAppsBar();
 }
 
+let appDetailSeq = 0;
+
+function syncAppDetailFromSelection() {
+  if (appSelected.size === 0) {
+    appDetailSeq++;
+    $('#appDetail').hidden = true;
+    $('#appDetail').innerHTML = '';
+    return;
+  }
+  if (appSelected.size === 1) {
+    const [onlyPath] = appSelected;
+    openApp(onlyPath);
+    return;
+  }
+  renderMultiAppDetail();
+}
+
+async function fetchAppLeftovers(path) {
+  if (leftoversCache.has(path)) return leftoversCache.get(path);
+  const d = await api('/api/app/leftovers', { path });
+  if (!Array.isArray(d.leftovers)) d.leftovers = [];
+  leftoversCache.set(path, d);
+  return d;
+}
+
+function appFilesForDetail(d) {
+  const bundlePath = d.bundlePath || d.app.path;
+  return [{ path: bundlePath, kind: 'application', sizeBytes: d.bundleBytes }, ...d.leftovers];
+}
+
+const multiAppCollapsed = new Set();
+
+async function renderMultiAppDetail() {
+  const seq = ++appDetailSeq;
+  const sel = [...appSelected]
+    .map(p => (appsCache || []).find(a => a.path === p))
+    .filter(Boolean);
+  if (sel.length < 2) { syncAppDetailFromSelection(); return; }
+  const wasHidden = $('#appDetail').hidden;
+
+  const draw = (loading) => {
+    let totalBytes = 0;
+    let totalFiles = 0;
+    const sections = sel.map(a => {
+      const chips = [
+        a.running ? '<span class="chip review">running (will be skipped)</span>' : '',
+        a.scope === 'appdeck' && a.kind === 'appdeck' ? '<span class="chip review">AppDeck (use launcher)</span>' : '',
+        a.kind === 'winapp' ? '<span class="chip review">interactive uninstaller</span>' : '',
+      ].filter(Boolean).join(' ');
+      const d = leftoversCache.get(a.path);
+      let body = '';
+      let appSizeChip = '';
+      let appCountChip = '';
+      if (d) {
+        const files = appFilesForDetail(d);
+        const eligible = !a.running && !(a.scope === 'appdeck' && a.kind === 'appdeck') && a.kind !== 'winapp';
+        if (eligible) {
+          totalBytes += d.totalBytes || 0;
+          totalFiles += files.length;
+        }
+        appCountChip = `<span class="chip">${files.length} location${files.length === 1 ? '' : 's'}</span>`;
+        appSizeChip = `<span class="chip size">${fmtBytes(d.totalBytes || 0)}</span>`;
+        body = files.map(l => `
+          <div class="rowline">
+            <span class="mono grow" title="${esc(l.path)}">${esc(l.path)}</span>
+            <span class="chip">${esc(l.kind)}</span>
+            <span class="chip size">${fmtBytes(l.sizeBytes)}</span>
+          </div>`).join('');
+      } else if (loading) {
+        body = '<p class="muted small" style="margin:6px 0">Hunting leftovers…</p>';
+      } else {
+        body = `<div class="rowline"><span class="mono grow" title="${esc(a.path)}">${esc(a.path)}</span><span class="chip">application</span></div>`;
+      }
+      const isOpen = !multiAppCollapsed.has(a.path);
+      return `
+        <details class="multi-app-group" data-app="${esc(a.path)}" ${isOpen ? 'open' : ''}>
+          <summary>
+            ${appIcon(a)}
+            <span class="grow">
+              <span class="t">${esc(a.name)}</span> ${a.version ? '<span class="muted small">v' + esc(a.version) + '</span>' : ''} ${chips}
+              <br><span class="muted small mono">${esc(a.id || a.path)}</span>
+            </span>
+            ${appCountChip}
+            ${appSizeChip}
+            <button type="button" class="btn small ghost" data-unselect="${esc(a.path)}" title="Remove from selection">✕</button>
+          </summary>
+          <div class="multi-app-files">${body}</div>
+        </details>`;
+    }).join('');
+
+    const sizeLabel = totalBytes > 0 ? ` (${fmtBytes(totalBytes)})` : '';
+    const metaParts = [`${sel.length} applications selected`];
+    if (totalFiles > 0) metaParts.push(`${totalFiles} location(s)`);
+    if (totalBytes > 0) metaParts.push(`total ${fmtBytes(totalBytes)}`);
+
+    $('#appDetail').hidden = false;
+    $('#appDetail').innerHTML = `
+      <div class="panel">
+        <div class="detail-head">
+          <h3>${metaParts.join(' · ')}</h3>
+          <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn small ghost" id="multiExpandAll" title="Expand every selected application">▾ Expand all</button>
+            <button class="btn small ghost" id="multiCollapseAll" title="Collapse every selected application">▴ Collapse all</button>
+            <button class="btn small ghost" id="detailBack">← All applications</button>
+          </span>
+        </div>
+        <p class="muted small">Each eligible app moves to the Trash with its leftovers — one restorable journal entry per app. Running apps, AppDeck apps, and interactive Windows installers are skipped.</p>
+        <div id="multiAppList">${sections}</div>
+        <div class="dialog-actions">
+          <button class="btn danger" id="multiUninstallBtn">🗑️ Uninstall ${sel.length} applications${sizeLabel}</button>
+          <button class="btn ghost" id="multiDeselectBtn">Deselect all</button>
+        </div>
+      </div>`;
+    $('#detailBack').addEventListener('click', () => { $('#appDetail').hidden = true; });
+    $('#multiExpandAll').addEventListener('click', () => {
+      document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el => {
+        el.open = true;
+        multiAppCollapsed.delete(el.dataset.app);
+      });
+    });
+    $('#multiCollapseAll').addEventListener('click', () => {
+      document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el => {
+        el.open = false;
+        multiAppCollapsed.add(el.dataset.app);
+      });
+    });
+    document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el =>
+      el.addEventListener('toggle', () => {
+        if (el.open) multiAppCollapsed.delete(el.dataset.app);
+        else multiAppCollapsed.add(el.dataset.app);
+      }));
+    $('#multiUninstallBtn').addEventListener('click', uninstallBatchFlow);
+    $('#multiDeselectBtn').addEventListener('click', () => $('#appsDeselect').click());
+    document.querySelectorAll('#multiAppList [data-unselect]').forEach(btn =>
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const p = btn.dataset.unselect;
+        appSelected.delete(p);
+        multiAppCollapsed.delete(p);
+        const cb = [...document.querySelectorAll('#appsList .app-check')].find(c => c.dataset.app === p);
+        if (cb) {
+          cb.checked = false;
+          cb.closest('.app-card').classList.remove('selected');
+        }
+        const all = document.querySelectorAll('#appsList .app-check');
+        $('#appsAll').checked = all.length > 0 && [...all].every(c => c.checked);
+        updateAppsBar();
+        syncAppDetailFromSelection();
+      }));
+  };
+
+  const missing = sel.filter(a => !leftoversCache.has(a.path));
+  draw(missing.length > 0);
+  if (wasHidden) $('#appDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (missing.length === 0) return;
+
+  await Promise.allSettled(missing.map(a => fetchAppLeftovers(a.path)));
+  if (seq !== appDetailSeq) return;
+  draw(false);
+}
+
 async function openApp(path) {
+  const seq = ++appDetailSeq;
   const a = (appsCache || []).find(x => x.path === path);
+  const wasHidden = $('#appDetail').hidden;
   $('#appDetail').hidden = false;
-  $('#appDetail').innerHTML = '<p class="muted">Hunting leftovers…</p>';
-  $('#appDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!leftoversCache.has(path)) {
+    $('#appDetail').innerHTML = '<p class="muted">Hunting leftovers…</p>';
+  }
+  if (wasHidden) $('#appDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   try {
-    const d = await api('/api/app/leftovers', { path });
+    const d = await fetchAppLeftovers(path);
+    if (seq !== appDetailSeq) return;
     renderAppDetail(d);
   } catch (e) {
+    if (seq !== appDetailSeq) return;
     $('#appDetail').innerHTML = '';
     // registry apps on an older backend still get their uninstaller card
     if (a && a.kind === 'winapp') { renderWinDetail(a); return; }
@@ -989,6 +1233,7 @@ function deleteLeftoversFlow(d) {
       if (res.logPath) summary += ` · log: ${res.logPath}`;
       logDone('Leftovers deleted', box, summary);
       toast(`Deleted ${summary}`, failed > 0);
+      leftoversCache.delete(d.app.path);
       loadJournalCount();
       openApp(d.app.path);
     } catch (e) {
@@ -1060,6 +1305,8 @@ function uninstallFlow(d) {
       if (res.logPath) summary += ` · log: ${res.logPath}`;
       logDone(`Uninstalled ${res.app}`, box, summary);
       toast(`Uninstalled ${res.app}: ${summary}`, failed > 0);
+      appSelected.delete(d.app.path);
+      leftoversCache.delete(d.app.path);
       appsCache = null;
       $('#appDetail').hidden = true;
       loadApps(true);
@@ -1085,8 +1332,14 @@ function uninstallBatchFlow() {
   if (!sel.length) { toast('Nothing selected.', true); return; }
   $('#udTitle').textContent = `Uninstall ${sel.length} application${sel.length === 1 ? '' : 's'}?`;
   $('#udList').innerHTML =
-    sel.map(a => `
-      <div class="p"><span>${esc(a.name)}</span><span class="muted">${esc(a.id || '')}${a.running ? ' · running (will be skipped)' : ''}</span></div>`).join('') +
+    sel.map(a => {
+      const d = leftoversCache.get(a.path);
+      const header = `<div class="p"><span><b>${esc(a.name)}</b></span><span class="muted">${d ? fmtBytes(d.totalBytes || 0) : esc(a.id || '')}${a.running ? ' · running (will be skipped)' : ''}</span></div>`;
+      if (!d || a.running) return header;
+      const files = appFilesForDetail(d).map(l =>
+        `<div class="p muted small"><span style="padding-left:12px">${esc(l.path)}</span><span>${fmtBytes(l.sizeBytes)}</span></div>`).join('');
+      return header + files;
+    }).join('') +
     `<div class="p muted small">Each app moves to the Trash with its leftovers — one restorable
       journal entry per app. AppDeck apps are skipped: uninstall those from the launcher
       (permanent there).</div>
@@ -1107,6 +1360,7 @@ function uninstallBatchFlow() {
       logDone('Batch uninstall finished', box, summary);
       toast(`Uninstalled ${res.uninstalled} app${res.uninstalled === 1 ? '' : 's'}: ${summary}`, res.uninstalled === 0);
       appSelected.clear();
+      leftoversCache.clear();
       appsCache = null;
       $('#appDetail').hidden = true;
       loadApps(true);
@@ -1790,6 +2044,9 @@ for (const id of ['#tbl-traces', '#tbl-exclusions']) {
 $('#scanBtn').addEventListener('click', scan);
 $('#cleanBtn').addEventListener('click', openConfirm);
 $('#deselectAll').addEventListener('click', deselectAll);
+$('#emptyBinBtn').addEventListener('click', openEmptyBin);
+$('#ebCancel').addEventListener('click', () => $('#emptyBinDialog').close());
+$('#ebGo').addEventListener('click', () => { $('#emptyBinDialog').close(); doEmptyBin(); });
 $('#cancelClean').addEventListener('click', () => $('#confirmDialog').close());
 $('#confirmDialog').addEventListener('cancel', e => e.target.close());
 $('#udCancel').addEventListener('click', () => $('#uninstallDialog').close());
@@ -1802,7 +2059,7 @@ $('#uninstallDialog').addEventListener('close', () => {
 });
 $('#logClose').addEventListener('click', () => $('#logDialog').close());
 $('#appSearch').addEventListener('input', renderApps);
-$('#appsReload').addEventListener('click', () => { appsCache = null; appSelected.clear(); loadApps(true); });
+$('#appsReload').addEventListener('click', () => { appsCache = null; leftoversCache.clear(); appSelected.clear(); loadApps(true); });
 $('#appsAll').addEventListener('change', () => {
   const on = $('#appsAll').checked;
   document.querySelectorAll('#appsList .app-check').forEach(cb => {
@@ -1811,12 +2068,14 @@ $('#appsAll').addEventListener('change', () => {
     cb.closest('.app-card').classList.toggle('selected', on);
   });
   updateAppsBar();
+  syncAppDetailFromSelection();
 });
 $('#appsDeselect').addEventListener('click', () => {
   appSelected.clear();
   document.querySelectorAll('#appsList .app-check').forEach(cb => { cb.checked = false; cb.closest('.app-card').classList.remove('selected'); });
   $('#appsAll').checked = false;
   updateAppsBar();
+  syncAppDetailFromSelection();
 });
 $('#appsUninstall').addEventListener('click', uninstallBatchFlow);
 $('#trustBtn').addEventListener('click', () => $('#trustDialog').showModal());

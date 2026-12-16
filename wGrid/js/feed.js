@@ -79,8 +79,12 @@ function renderIntel() {
     const loc = s.type === 'file' ? (s.path || s.url || '')
       : s.type === 'git' ? `${s.url} · ${s.path}` : (s.url || '');
     const name = `${s.name}${s.default ? ' (default)' : ''}`;
+    const k = s.kind || 'provider';
+    const kindBadge = k === 'threat'
+      ? '<span class="tag err" style="margin-left:6px">threat</span>'
+      : (k === 'allow' ? '<span class="tag ok" style="margin-left:6px">allow</span>' : '');
     return `<tr>
-      <td title="${esc(name)}"><b>${esc(s.name)}</b>${s.default ? ' <span class="dim">(default)</span>' : ''}</td>
+      <td title="${esc(name)}"><b>${esc(s.name)}</b>${s.default ? ' <span class="dim">(default)</span>' : ''}${kindBadge}</td>
       <td class="mono dim" title="${esc(loc)}">${esc(loc)}</td>
       <td class="mono dim">${esc(s.format)}</td>
       <td class="mono dim">${esc(s.type || 'http')}</td>
@@ -202,25 +206,37 @@ $('#intel-lookup').addEventListener('input', async (e) => {
     if (!ip) { $('#intel-lookup-result').textContent = ''; return; }
     const d = await getJSON('/api/intel?ip=' + encodeURIComponent(ip));
     $('#intel-lookup-result').textContent = d.known
-      ? `→ ${d.provider}` : '→ unknown';
+      ? `→ ${d.provider}${d.threat ? ' [THREAT]' : ''}` : '→ unknown';
   } catch (err) { $('#intel-lookup-result').textContent = ''; }
 });
 
 $('#intel-refresh-btn').addEventListener('click', () =>
   intelPost('/api/refresh', {}, 'refreshing in the background'));
 
-$('#intel-add-btn').addEventListener('click', () => {
-  const form = $('#intel-add-form');
-  form.style.display = form.style.display === 'none' ? '' : 'none';
+const openAddModal = () => {
+  const modal = $('#intel-add-form');
+  if (modal) modal.hidden = false;
+  $('#intel-src-name')?.focus();
+};
+const closeAddModal = () => {
+  const modal = $('#intel-add-form');
+  if (modal) modal.hidden = true;
+};
+
+$('#intel-add-btn').addEventListener('click', openAddModal);
+$('#intel-src-cancel').addEventListener('click', closeAddModal);
+$('#intel-src-close')?.addEventListener('click', closeAddModal);
+$('#intel-add-form')?.addEventListener('click', (e) => {
+  if (e.target === $('#intel-add-form')) closeAddModal();
 });
-$('#intel-src-cancel').addEventListener('click', () => {
-  $('#intel-add-form').style.display = 'none';
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#intel-add-form')?.hidden) closeAddModal();
 });
 $('#intel-src-type').addEventListener('change', (e) => {
   const gitOrFile = e.target.value !== 'http';
-  $('#intel-src-path').style.display = gitOrFile ? '' : 'none';
+  if ($('#intel-src-path-row')) $('#intel-src-path-row').style.display = gitOrFile ? '' : 'none';
   $('#intel-src-url').placeholder = e.target.value === 'file'
-    ? 'url (optional for a local file)' : 'url of the feed';
+    ? 'url (optional for a local file)' : 'https://example.com/cidrs.txt';
 });
 $('#intel-src-save').addEventListener('click', () => {
   const type = $('#intel-src-type').value;
@@ -229,10 +245,12 @@ $('#intel-src-save').addEventListener('click', () => {
     url: $('#intel-src-url').value.trim(),
     path: $('#intel-src-path').value.trim(),
     format: $('#intel-src-format').value,
+    kind: $('#intel-src-kind')?.value || 'provider',
   };
   if (type !== 'http') src.type = type;
   if (!src.name) { $('#intel-summary').textContent = 'a provider name is required'; return; }
   intelPost('/api/sources/add', src, 'added — fetching in the background');
+  closeAddModal();
 });
 
 $('#tbl-intel-sources').addEventListener('click', (e) => {

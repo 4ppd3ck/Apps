@@ -55,6 +55,11 @@ type Ctx struct {
 
 	energyMu   sync.Mutex
 	energyStat map[string]any // {"method": ..., "elevated": ...} live labels
+
+	wifiMu      sync.Mutex
+	wifiRunning bool
+	wifiLastErr string
+	wifiRecs    []string
 }
 
 // NewCtx creates the application context.

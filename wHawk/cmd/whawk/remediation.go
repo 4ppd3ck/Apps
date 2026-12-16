@@ -229,8 +229,8 @@ func firewallSetRule(action, dir, path string, override bool) (string, error) {
 // firewallMacCommand builds the (unescalated) shell command for the action.
 // Split out for tests. override skips the system-path guardrail.
 func firewallMacCommand(action, path string, override bool) (string, error) {
-	if !strings.HasSuffix(path, ".app") || strings.ContainsAny(path, "`$&;|<>") {
-		return "", fmt.Errorf("expected an installed .app bundle path, got %q", path)
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "`$&;|<>\n\r") {
+		return "", fmt.Errorf("expected an absolute application or binary path, got %q", path)
 	}
 	if !override && systemPathProtected(path) {
 		return "", fmt.Errorf("refusing firewall changes for macOS system software (%s) — "+
@@ -277,6 +277,82 @@ func firewallSetRuleMac(action, dir, path string, override bool) (string, error)
 	default:
 		return "removed the firewall entry for " + path, nil
 	}
+}
+
+// FirewallItem identifies one firewall rule to remove in bulk.
+type FirewallItem struct {
+	Path string `json:"path"`
+	Dir  string `json:"dir"`
+}
+
+// firewallRemoveMany removes multiple firewall rules in one batch (one admin
+// prompt on macOS).
+func firewallRemoveMany(items []FirewallItem, override bool) (int, string, error) {
+	return firewallBatchAction("remove", items, override)
+}
+
+// firewallBatchAction applies one firewall action ("allow", "block", or
+// "remove") across multiple rules in one batch (one admin prompt on macOS).
+func firewallBatchAction(action string, items []FirewallItem, override bool) (int, string, error) {
+	if action != "allow" && action != "block" && action != "remove" {
+		return 0, "", fmt.Errorf("unknown firewall action %q", action)
+	}
+	if len(items) == 0 {
+		return 0, "", fmt.Errorf("no firewall rules selected")
+	}
+	seen := map[string]bool{}
+	unique := make([]FirewallItem, 0, len(items))
+	for _, it := range items {
+		if it.Path == "" {
+			continue
+		}
+		if it.Dir == "" {
+			it.Dir = "in"
+		}
+		key := it.Dir + "|" + it.Path
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, it)
+	}
+	if len(unique) == 0 {
+		return 0, "", fmt.Errorf("no valid firewall rules selected")
+	}
+	verb := map[string]string{"allow": "allowed", "block": "blocked", "remove": "removed"}[action]
+	switch runtime.GOOS {
+	case "darwin":
+		cmds := make([]string, 0, len(unique))
+		for _, it := range unique {
+			if it.Dir != "in" {
+				return 0, "", fmt.Errorf("macOS's application firewall cannot filter outbound connections per app")
+			}
+			c, err := firewallMacCommand(action, it.Path, override)
+			if err != nil {
+				return 0, "", err
+			}
+			cmds = append(cmds, c)
+		}
+		full := strings.Join(cmds, " && ")
+		if _, err := runMacAdmin(full); err != nil {
+			msg := FmtErr(err)
+			if strings.Contains(strings.ToLower(msg), "cancel") {
+				return 0, "", fmt.Errorf("administrator prompt was cancelled — no changes made")
+			}
+			return 0, "", err
+		}
+		return len(unique), fmt.Sprintf("%s %d firewall rule(s)", verb, len(unique)), nil
+	case "windows":
+		for _, it := range unique {
+			if _, err := firewallSetRuleWindows(action, it.Dir, it.Path); err != nil {
+				return 0, "", err
+			}
+		}
+		return len(unique), fmt.Sprintf("%s %d firewall rule(s)", verb, len(unique)), nil
+	case "linux", "freebsd", "openbsd", "netbsd":
+		return 0, "", fmt.Errorf("per-app firewall rules are not supported on %s", runtime.GOOS)
+	}
+	return 0, "", fmt.Errorf("firewall rule changes not implemented on %s", runtime.GOOS)
 }
 
 // runMacAdmin runs a shell command through an osascript administrator-

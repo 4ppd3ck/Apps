@@ -116,14 +116,10 @@ func finalizeAccess(access *[]SensitiveAccess) {
 }
 
 // nameOverlap is the case-insensitive containment match exclusions use:
-// either name containing the other counts as the same app ("FaceTime"
-// vs "com.apple.FaceTime").
+// either name containing the other at a word/segment start boundary counts as
+// the same app ("FaceTime" vs "com.apple.FaceTime").
 func nameOverlap(a, b string) bool {
-	la, lb := strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
-	if la == "" || lb == "" {
-		return false
-	}
-	return la == lb || strings.Contains(la, lb) || strings.Contains(lb, la)
+	return appNamesOverlap(a, b)
 }
 
 // classifySensitivePath maps an open file/device target to a sensitive kind.

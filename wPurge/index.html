@@ -158,6 +158,7 @@
 </main>
 
 <div class="cleanbar" id="cleanbar" hidden>
+  <button class="btn ghost bin" id="emptyBinBtn" title="Permanently empty the Trash / Recycle Bin — runs on its own, separate from the selected rules">🗑️ Empty bin…</button>
   <span id="cleanSummary"></span>
   <button class="btn small ghost" id="deselectAll">Deselect all</button>
   <button id="cleanBtn" class="btn primary">🧼 Clean selected…</button>
@@ -285,6 +286,17 @@
   </div>
 </dialog>
 
+<dialog id="emptyBinDialog" aria-labelledby="ebTitle">
+  <h3 id="ebTitle">🗑️ Empty the <span id="ebNoun">Trash</span>?</h3>
+  <p class="muted">This <b class="amber">permanently deletes</b> everything in the <span class="ebNoun">Trash</span> — <span id="ebAmount"></span>. It cannot be undone, and journal restores can no longer bring back what was cleaned before.</p>
+  <p class="muted small">Separate from the rules you have selected: they stay selected and untouched. <span id="ebScope"></span></p>
+
+  <div class="dialog-actions">
+    <button class="btn ghost" id="ebCancel">Cancel</button>
+    <button class="btn danger" id="ebGo">Empty <span class="ebNoun">Trash</span></button>
+  </div>
+</dialog>
+
 <dialog id="logDialog">
   <h3 id="logTitle">Working…</h3>
   <div id="logLines" class="log-lines" aria-live="polite"></div>
@@ -301,7 +313,7 @@
   <ul class="trust-list">
     <li>The server binds to <b>127.0.0.1 only</b> — unreachable from your network.</li>
     <li><b>Zero telemetry</b>: no analytics, no crash reporting, no file inventories — nothing about your machine leaves it.</li>
-    <li>Cleaning moves files to the <b>Trash</b> first and every session is journalled and restorable. The one permanent action (Empty the Trash / Recycle Bin) is review-only and always requires a separate confirmation.</li>
+    <li>Cleaning moves files to the <b>Trash</b> first and every session is journalled and restorable. The one permanent action (🗑️ Empty bin on the clean bar — the Trash / Recycle Bin) always requires a separate confirmation and never runs bundled with selected rules.</li>
     <li>The rules database ships as per-OS files under <code>rules/</code>: <code id="trustRulesFiles">wpurge-<your OS>-rules.json</code> (built-ins) plus an <code>-extra-rules.json</code> catalog, and an optional operator-imported ruleset. <span id="trustSigned"></span></li>
     <li><b>Guardrails</b> keep system and shared locations (Library roots, Containers, your user folders) out of every scan and deletion. Experts can lift that protection from the 🛡️ button in the header; the home directory itself stays protected either way.</li>
     <li>The journal lives at <code id="trustJournal"></code>.</li>

@@ -513,6 +513,37 @@
    "source": "https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-uninstall"
   },
   {
+   "id": "dev-zig-cache",
+   "title": "Zig — compiler cache",
+   "description": "Compiled artifacts and cached packages Zig stores in ~/.cache/zig. Regenerated on the next zig build.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "paths": [
+    "~/.cache/zig/*"
+   ],
+   "comeback": "Zig rebuilds the cache automatically on the next compile.",
+   "source": "https://ziglang.org/documentation/master/"
+  },
+  {
+   "id": "dev-codex-runtimes",
+   "title": "Codex — cached runtimes",
+   "description": "Downloaded runtime binaries stored in ~/.cache/codex-runtimes. Re-downloaded when Codex needs them.",
+   "category": "Development",
+   "os": [
+    "linux"
+   ],
+   "safety": "review",
+   "regen": "redownload",
+   "paths": [
+    "~/.cache/codex-runtimes/*"
+   ],
+   "comeback": "Codex re-downloads the runtime binaries when needed."
+  },
+  {
    "id": "docker-builder-cache",
    "title": "Docker — build cache",
    "description": "Runs 'docker builder prune -f' — removes Docker's build cache only (the layers docker build compiled and stored). Images, containers and volumes are never touched. Disabled by default: set \"enabled\": true on this rule after reviewing.",

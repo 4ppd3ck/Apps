@@ -74,7 +74,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case "/api/exclusions":
 		if r.Method == http.MethodPost {
 			var req struct {
-				App    string `json:"app"`
+				App     string   `json:"app"`
+				Aliases []string `json:"aliases"`
 				Target string `json:"target"`
 				Field  string `json:"field"`
 				Value  bool   `json:"value"`
@@ -86,21 +87,21 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 			switch {
 			case req.Remove && req.Target != "":
-				s.exclusions.RemoveTarget(req.App, req.Target)
+				s.exclusions.RemoveTarget(req.App, req.Target, req.Aliases...)
 			case req.Remove:
-				s.exclusions.Remove(req.App)
+				s.exclusions.Remove(req.App, req.Aliases...)
 			case req.Target != "":
 				if req.Field == "" {
 					s.json(w, map[string]any{"error": "field is required"}, 400)
 					return
 				}
-				s.exclusions.SetTarget(req.App, req.Target, req.Field, req.Value)
+				s.exclusions.SetTarget(req.App, req.Target, req.Field, req.Value, req.Aliases...)
 			default:
 				if req.Field == "" {
 					s.json(w, map[string]any{"error": "field is required"}, 400)
 					return
 				}
-				s.exclusions.Set(req.App, req.Field, req.Value)
+				s.exclusions.Set(req.App, req.Field, req.Value, req.Aliases...)
 			}
 			// enabling a silencing scope also quiets what is already on
 			// the board: its outstanding unacked rows are pre-acked (new
@@ -271,6 +272,28 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.json(w, map[string]any{"ok": true, "message": msg})
+	case "/api/firewall/remove-many", "/api/firewall/batch":
+		if r.Method != http.MethodPost {
+			s.json(w, map[string]any{"error": "POST required"}, 405)
+			return
+		}
+		var req struct {
+			Action   string         `json:"action"`
+			Items    []FirewallItem `json:"items"`
+			Override bool           `json:"override"`
+		}
+		if !s.readJSON(w, r, &req) {
+			return
+		}
+		if req.Action == "" {
+			req.Action = "remove"
+		}
+		n, msg, err := firewallBatchAction(req.Action, req.Items, req.Override)
+		if err != nil {
+			s.json(w, map[string]any{"error": FmtErr(err)}, 500)
+			return
+		}
+		s.json(w, map[string]any{"ok": true, "count": n, "removed": n, "message": msg})
 	case "/api/alerts":
 		if r.Method == http.MethodDelete {
 			var req struct {
@@ -315,8 +338,12 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 			// atomic swap: scans keep running against the old snapshot while
 			// LoadRules reads the file, then every reader sees the new set
-			s.rules.Store(LoadRules(s.dataDir))
-			s.json(w, map[string]any{"ok": true, "rules": s.rules.Load()})
+			next := LoadRules(s.dataDir)
+			s.rules.Store(next)
+			if s.engine != nil {
+				s.engine.rules.Store(next)
+			}
+			s.json(w, map[string]any{"ok": true, "rules": next})
 			return
 		}
 		s.json(w, s.rules.Load())
@@ -586,9 +613,10 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Desktop    *bool     `json:"desktop"`
-			Sound      *bool     `json:"sound"`
-			Severities *[]string `json:"severities"`
+			Desktop     *bool     `json:"desktop"`
+			Sound       *bool     `json:"sound"`
+			Severities  *[]string `json:"severities"`
+			MuteMinutes *float64  `json:"mute_minutes"`
 		}
 		if !s.readJSON(w, r, &req) {
 			return
@@ -606,6 +634,16 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Sound != nil {
 			notifyMap["sound"] = *req.Sound
+		}
+		if req.MuteMinutes != nil {
+			// the snooze: mute_minutes minutes from now, 0 unmutes. Kept as
+			// an absolute timestamp, so a restart or clock change can't
+			// stretch the silence unnoticed.
+			if *req.MuteMinutes > 0 {
+				notifyMap["mute_until"] = float64(time.Now().UnixNano())/1e9 + *req.MuteMinutes*60
+			} else {
+				notifyMap["mute_until"] = 0.0
+			}
 		}
 		if req.Severities != nil {
 			// an empty list is "none of them", and is kept as one
@@ -685,6 +723,7 @@ func (s *Server) notifySettings() map[string]any {
 	return map[string]any{
 		"desktop": n.Desktop, "sound": n.Sound,
 		"severities": n.Severities, "min_severity": n.MinSeverity,
+		"mute_until": n.MuteUntil, "muted": n.MutedNow(),
 		"notifier": notifierInfo(),
 	}
 }

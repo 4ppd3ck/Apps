@@ -192,7 +192,7 @@
   {
    "id": "dev-puppeteer-browsers",
    "title": "Puppeteer — browser builds",
-   "description": "Chrome builds Puppeteer downloaded when it was installed (~/Library/Caches/puppeteer).",
+   "description": "Chrome builds Puppeteer downloaded when it was installed (~/Library/Caches/puppeteer or ~/.cache/puppeteer).",
    "category": "Development",
    "os": [
     "darwin"
@@ -200,7 +200,8 @@
    "safety": "safe",
    "regen": "redownload",
    "paths": [
-    "~/Library/Caches/puppeteer/*"
+    "~/Library/Caches/puppeteer/*",
+    "~/.cache/puppeteer/*"
    ],
    "comeback": "Run: npx puppeteer browsers install chrome — or reinstall the package.",
    "source": "https://pptr.dev/guides/configuration"
@@ -419,6 +420,37 @@
    ],
    "comeback": "uv downloads what it needs again on the next sync or install.",
    "source": "https://docs.astral.sh/uv/concepts/cache/"
+  },
+  {
+   "id": "dev-zig-cache",
+   "title": "Zig — compiler cache",
+   "description": "Compiled artifacts and cached packages Zig stores in ~/.cache/zig. Regenerated on the next zig build.",
+   "category": "Development",
+   "os": [
+    "darwin"
+   ],
+   "safety": "safe",
+   "regen": "rebuild",
+   "paths": [
+    "~/.cache/zig/*"
+   ],
+   "comeback": "Zig rebuilds the cache automatically on the next compile.",
+   "source": "https://ziglang.org/documentation/master/"
+  },
+  {
+   "id": "dev-codex-runtimes",
+   "title": "Codex — cached runtimes",
+   "description": "Downloaded runtime binaries stored in ~/.cache/codex-runtimes. Re-downloaded when Codex needs them.",
+   "category": "Development",
+   "os": [
+    "darwin"
+   ],
+   "safety": "review",
+   "regen": "redownload",
+   "paths": [
+    "~/.cache/codex-runtimes/*"
+   ],
+   "comeback": "Codex re-downloads the runtime binaries when needed."
   },
   {
    "id": "docker-builder-cache",

@@ -114,6 +114,11 @@ func validateSource(s Source) error {
 	if len(s.Name) > 80 {
 		return fmt.Errorf("name too long (max 80 characters)")
 	}
+	switch strings.ToLower(strings.TrimSpace(s.Kind)) {
+	case "", "provider", "allow", "threat":
+	default:
+		return fmt.Errorf("unknown kind %q (supported: provider, allow, threat)", s.Kind)
+	}
 	switch s.Format {
 	case "goog", "text", "aws", "csv", "ms365", "github-meta", "fastly":
 	default:

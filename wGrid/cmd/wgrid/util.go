@@ -33,8 +33,10 @@ func FmtErr(err error) string {
 // launcherURL is the dashboard base URL: APPDECK_LAUNCHER_URL when the
 // launcher injected it, the well-known default otherwise.
 func launcherURL() string {
-	if v := os.Getenv("APPDECK_LAUNCHER_URL"); v != "" {
-		return strings.TrimRight(v, "/")
+	for _, env := range []string{"APPDECK_LAUNCHER_URL", "APPDECK_BUS_URL"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return strings.TrimRight(v, "/")
+		}
 	}
 	return launcherDefaultURL
 }

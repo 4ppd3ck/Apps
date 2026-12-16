@@ -80,6 +80,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 40px; }
 .tile.selected { outline: 2px solid var(--accent); }
 
 .cols { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (min-width: 981px) { .side { position: sticky; top: 16px; } }
 @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
 
 .panel {
@@ -142,7 +143,13 @@ textarea { width: 100%; resize: vertical; }
 .alert .title { font-weight: 650; }
 .alert .detail { color: var(--muted); margin: 5px 0 6px; font-size: 13px; }
 .alert .meta { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; gap: 10px; flex-wrap: wrap; }
-.alert .evid { margin: 6px 0 0; padding: 6px 9px; background: var(--bg); border-radius: 8px; font-size: 11px; font-family: var(--mono); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+.alert .evid-wrap { margin: 6px 0 0; }
+.alert .evid-wrap summary {
+  cursor: pointer; font-size: 11px; color: var(--muted); font-family: var(--mono);
+  user-select: none;
+}
+.alert .evid-wrap summary:hover { color: var(--text); }
+.alert .evid { margin: 5px 0 0; padding: 6px 9px; background: var(--bg); border-radius: 8px; font-size: 11px; font-family: var(--mono); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
 .alert.acked { opacity: .55; }
 
 .check-list .check {
@@ -184,9 +191,9 @@ textarea { width: 100%; resize: vertical; }
 .permission-summary > .muted { margin-left: auto; }
 .permission-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .permission-warnings { margin: 10px 0; }
-.port-list { max-height: 70vh; overflow: auto; }
-.port-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
-.port-table { width: 100%; min-width: 920px; border-collapse: collapse; background: var(--card-deep); }
+.port-list { }
+.port-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.port-table { width: 100%; min-width: 760px; border-collapse: collapse; background: var(--card-deep); }
 .port-table th, .port-table td {
   text-align: left; vertical-align: top; padding: 9px 10px;
   border-bottom: 1px solid var(--border);
@@ -204,12 +211,15 @@ textarea { width: 100%; resize: vertical; }
 .port-sort-head span { color: var(--accent); font-size: 13px; line-height: 1; }
 .port-table tr:last-child td { border-bottom: 0; }
 .port-table tbody tr:hover { background: var(--card); }
-.port-table td:first-child { white-space: nowrap; }
-.port-table td:nth-child(2) { min-width: 150px; overflow-wrap: anywhere; }
-.port-table td:nth-child(4) { min-width: 170px; }
-.port-table td:last-child { min-width: 290px; }
+.port-table td:first-child { width: 18%; min-width: 135px; overflow-wrap: anywhere; word-break: break-all; }
+.port-table td:nth-child(2) { width: 15%; min-width: 120px; overflow-wrap: anywhere; }
+.port-table td:nth-child(3) { width: 9%; min-width: 72px; }
+.port-table td:nth-child(4) { width: 18%; min-width: 140px; overflow-wrap: anywhere; word-break: break-all; }
+.port-table td:nth-child(5) { width: 10%; min-width: 82px; }
+.port-table td:last-child { width: 30%; min-width: 210px; }
 .port-address { font-weight: 650; }
 .port-advice { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.port-block-ip { margin-top: 5px; }
 .port-scan-state { font-size: 13px; font-weight: 650; }
 .port-scan-state.complete { color: var(--ok); }
 .port-scan-state.incomplete { color: var(--critical); }
@@ -255,6 +265,15 @@ textarea { width: 100%; resize: vertical; }
   align-items: center; gap: 6px 10px; padding: 7px 0; border-top: 1px dashed var(--border);
 }
 .permission-category, .permission-detail { color: var(--muted); font-size: 12px; }
+.fw-pick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.fw-pick input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+.fw-bulk-bar[hidden] { display: none; }
+.fw-bulk-bar {
+  position: sticky; bottom: 12px; z-index: 5; margin-top: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: 10px;
+  background: var(--card); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+}
 .permission-name { font-weight: 600; overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
 .permission-name.mono { font-size: 12px; }
 .permission-side {

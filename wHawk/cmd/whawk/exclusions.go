@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Exclusion struct {
@@ -110,20 +112,63 @@ func (e *Exclusions) List() []Exclusion {
 	return out
 }
 
-// foldRow merges every row whose key overlaps app (same name after case
-// folding, or either containing the other — e.g. an old "/Applications/X.app"
-// row vs a new "X") into one survivor carrying their scope flags and target
-// entries, so a later untick can't be shadowed by a stale differently-keyed
-// row. Returns the survivor (App set to app), the non-overlapping remainder
-// of the list, and whether any row folded in.
-func (e *Exclusions) foldRow(app string) (Exclusion, []Exclusion, bool) {
-	la := strings.ToLower(app)
+// containsAppTerm reports whether haystack contains needle (case-insensitive)
+// at a word/segment start boundary (beginning of string or preceded by a
+// non-alphanumeric rune). This allows truncated process names ("Brave Browser He"
+// in "Brave Browser Helper") and bundle segments ("whawk" in "com.appdeck.whawk")
+// while preventing unrelated mid-word collisions like "awk" inside "whawk".
+func containsAppTerm(haystack, needle string) bool {
+	lh := strings.ToLower(strings.TrimSpace(haystack))
+	ln := strings.ToLower(strings.TrimSpace(needle))
+	if lh == "" || ln == "" {
+		return false
+	}
+	if lh == ln {
+		return true
+	}
+	for off := 0; off <= len(lh)-len(ln); {
+		idx := strings.Index(lh[off:], ln)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos == 0 {
+			return true
+		}
+		prev, _ := utf8.DecodeLastRuneInString(lh[:pos])
+		if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) {
+			return true
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+func appNamesOverlap(a, b string) bool {
+	return containsAppTerm(a, b) || containsAppTerm(b, a)
+}
+
+func anyAppNameOverlap(x string, names []string) bool {
+	for _, n := range names {
+		if appNamesOverlap(x, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldRow merges every row whose key overlaps app (or any of its UI-grouped
+// aliases) into one survivor carrying their scope flags and target entries, so
+// a later untick can't be shadowed by a stale differently-keyed row. Returns the
+// survivor (App set to app), the non-overlapping remainder of the list, and
+// whether any row folded in.
+func (e *Exclusions) foldRow(app string, aliases ...string) (Exclusion, []Exclusion, bool) {
+	candidates := append([]string{app}, aliases...)
 	merged := Exclusion{App: app}
 	found := false
 	kept := make([]Exclusion, 0, len(e.list))
 	for _, x := range e.list {
-		lx := strings.ToLower(x.App)
-		if lx != la && !strings.Contains(la, lx) && !strings.Contains(lx, la) {
+		if !anyAppNameOverlap(x.App, candidates) {
 			kept = append(kept, x)
 			continue
 		}
@@ -138,11 +183,11 @@ func (e *Exclusions) foldRow(app string) (Exclusion, []Exclusion, bool) {
 }
 
 // Set upserts one app's row and persists.
-func (e *Exclusions) Set(app string, field string, value bool) []Exclusion {
+func (e *Exclusions) Set(app string, field string, value bool, aliases ...string) []Exclusion {
 	e.mu.Lock()
 	app = strings.TrimSpace(app)
 	if app != "" {
-		merged, kept, _ := e.foldRow(app)
+		merged, kept, _ := e.foldRow(app, aliases...)
 		switch field {
 		case "watchdog":
 			merged.Watchdog = value
@@ -166,11 +211,11 @@ func (e *Exclusions) Set(app string, field string, value bool) []Exclusion {
 // SetTarget upserts one app+target entry (e.g. a single sensitive file whose
 // popup should stop while the app's other files still alert) and persists.
 // Unticking both scopes drops the entry.
-func (e *Exclusions) SetTarget(app, target, field string, value bool) []Exclusion {
+func (e *Exclusions) SetTarget(app, target, field string, value bool, aliases ...string) []Exclusion {
 	e.mu.Lock()
 	app, target = strings.TrimSpace(app), strings.TrimSpace(target)
 	if app != "" && target != "" {
-		merged, kept, _ := e.foldRow(app)
+		merged, kept, _ := e.foldRow(app, aliases...)
 		lt := strings.ToLower(target)
 		trow := TargetExclusion{Target: target}
 		targets := make([]TargetExclusion, 0, len(merged.Targets)+1)
@@ -204,19 +249,18 @@ func (e *Exclusions) SetTarget(app, target, field string, value bool) []Exclusio
 // Remove drops an app's exclusion row entirely (per-target entries included)
 // and persists. For apps already uninstalled, whose rows would otherwise sit
 // in the list forever. Reports whether anything was dropped.
-func (e *Exclusions) Remove(app string) bool {
+func (e *Exclusions) Remove(app string, aliases ...string) bool {
 	e.mu.Lock()
 	app = strings.TrimSpace(app)
-	la := strings.ToLower(app)
 	if app == "" {
 		e.mu.Unlock()
 		return false
 	}
+	candidates := append([]string{app}, aliases...)
 	kept := make([]Exclusion, 0, len(e.list))
 	dropped := false
 	for _, x := range e.list {
-		lx := strings.ToLower(x.App)
-		if lx == la || strings.Contains(la, lx) || strings.Contains(lx, la) {
+		if anyAppNameOverlap(x.App, candidates) {
 			dropped = true
 			continue
 		}
@@ -233,17 +277,16 @@ func (e *Exclusions) Remove(app string) bool {
 // RemoveTarget drops one per-target entry, and with it the app row when it
 // ends up empty (no scope set, no other target). Reports whether anything
 // was dropped.
-func (e *Exclusions) RemoveTarget(app, target string) bool {
+func (e *Exclusions) RemoveTarget(app, target string, aliases ...string) bool {
 	e.mu.Lock()
 	app, target = strings.TrimSpace(app), strings.TrimSpace(target)
 	lt := strings.ToLower(target)
-	la := strings.ToLower(app)
 	dropped := false
 	if app != "" && target != "" {
+		candidates := append([]string{app}, aliases...)
 		out := make([]Exclusion, 0, len(e.list))
 		for _, x := range e.list {
-			lx := strings.ToLower(x.App)
-			if lx != la && !strings.Contains(la, lx) && !strings.Contains(lx, la) {
+			if !anyAppNameOverlap(x.App, candidates) {
 				out = append(out, x)
 				continue
 			}
@@ -282,14 +325,13 @@ func (e *Exclusions) Excludes(scope, app string) bool {
 	if e == nil || app == "" {
 		return false
 	}
-	la := strings.ToLower(app)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, x := range e.list {
 		if !scopeEnabled(x, scope) {
 			continue
 		}
-		if lx := strings.ToLower(x.App); lx != "" && strings.Contains(la, lx) {
+		if containsAppTerm(app, x.App) {
 			return true
 		}
 	}
@@ -319,13 +361,11 @@ func (e *Exclusions) ExcludesTarget(scope, app, target string) bool {
 	if e == nil || app == "" || target == "" {
 		return false
 	}
-	la := strings.ToLower(app)
 	lt := strings.ToLower(target)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, x := range e.list {
-		lx := strings.ToLower(x.App)
-		if lx == "" || !strings.Contains(la, lx) {
+		if !containsAppTerm(app, x.App) {
 			continue
 		}
 		for _, t := range x.Targets {

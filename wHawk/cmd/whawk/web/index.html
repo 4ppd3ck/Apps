@@ -51,7 +51,6 @@
   </div>
 
   <div id="rulesSubNav" class="subnav" hidden>
-    <button id="postureTab" class="btn tab" aria-selected="false">Security Posture</button>
     <button id="firewallTab" class="btn tab" aria-selected="false">Firewall Rules</button>
     <button id="exclusionsTab" class="btn tab" aria-selected="false">Exclusions</button>
   </div>
@@ -97,7 +96,9 @@
               <option value="hits">most repeats</option>
             </select>
             <label class="chk"><input type="checkbox" id="hideAcked" checked> hide acked</label>
+            <button id="clearAlertFilters" class="btn ghost small" type="button">Clear filters</button>
             <span class="btnrow">
+              <button id="scanNow" class="btn ghost small" type="button" title="Run all checks now">⟳ Scan now</button>
               <button id="ackAll" class="btn ghost small">Ack all</button>
               <button id="delAcked" class="btn ghost small">🗑 Delete acked</button>
             </span>
@@ -124,39 +125,34 @@
     </div>
   </div>
 
-  <section id="postureView" class="panel permission-view" hidden>
-    <div class="panel-head">
-      <div>
-        <h2>Security Posture</h2>
-        <p class="muted small">Choose a preset instead of editing raw JSON rules. Auto-blocking uses temporary TTL rules in wTower with one-click rollback on alerts.</p>
-      </div>
-      <span id="postureTag" class="pill">monitor</span>
-    </div>
-    <div class="posture-grid">
-      <button type="button" class="posture-card" data-posture="monitor">
-        <strong>Monitor Only</strong>
-        <span class="muted">Detect &amp; alert only (dry-run). Never auto-blocks IPs or domains in wTower.</span>
-      </button>
-      <button type="button" class="posture-card" data-posture="balanced">
-        <strong>Balanced</strong>
-        <span class="muted">Auto-blocks Critical alerts in wTower for 1 hour (protecting quiet apps &amp; wGrid providers).</span>
-      </button>
-      <button type="button" class="posture-card" data-posture="strict">
-        <strong>Strict Auto-Block</strong>
-        <span class="muted">Auto-blocks Critical &amp; High alerts for 24 hours and notifies on Low+ severity.</span>
-      </button>
-    </div>
-    <div class="btnrow" style="margin-top:8px">
-      <button id="postureResetBase" class="btn ghost small" type="button">Reset baseline (re-learn)</button>
-      <button id="postureEditRaw" class="btn ghost small" type="button">Advanced: edit rules.user.json</button>
-    </div>
-  </section>
-
   <section id="settingsView" class="panel permission-view" hidden>
     <div class="panel-head">
       <div>
         <h2>Settings</h2>
-        <p class="muted small">Your alert record, the wTower connection and the paths you want watched. The scan interval sits in the header; alert policy is under Rules &amp; Policy.</p>
+        <p class="muted small">Security posture, notifications, alert record, wTower connection and watched paths. The scan interval sits in the header; firewall rules and exclusions are under Rules &amp; Policy.</p>
+      </div>
+    </div>
+    <div class="watch-box" id="postureBox">
+      <div class="panel-head">
+        <p><strong>Security Posture</strong></p>
+        <span id="postureTag" class="pill">monitor</span>
+      </div>
+      <p class="muted small">
+        Choose a preset instead of editing raw JSON rules. Auto-blocking uses temporary TTL rules in wTower with one-click rollback on alerts.
+      </p>
+      <div class="posture-grid">
+        <button type="button" class="posture-card" data-posture="monitor">
+          <strong>Monitor Only</strong>
+          <span class="muted">Detect &amp; alert only (dry-run). Never auto-blocks IPs or domains in wTower.</span>
+        </button>
+        <button type="button" class="posture-card" data-posture="balanced">
+          <strong>Balanced</strong>
+          <span class="muted">Auto-blocks Critical alerts in wTower for 1 hour (protecting quiet apps &amp; wGrid providers).</span>
+        </button>
+        <button type="button" class="posture-card" data-posture="strict">
+          <strong>Strict Auto-Block</strong>
+          <span class="muted">Auto-blocks Critical &amp; High alerts for 24 hours and notifies on Low+ severity.</span>
+        </button>
       </div>
     </div>
     <div class="watch-box" id="notifyBox">
@@ -178,6 +174,21 @@
         <label class="chk sev medium"><input type="checkbox" value="medium"> Medium</label>
         <label class="chk sev low"><input type="checkbox" value="low"> Low</label>
         <label class="chk sev info"><input type="checkbox" value="info"> Info</label>
+      </div>
+      <p class="muted small notify-pick"><strong>Quiet for a while:</strong> alerts keep recording and
+        showing here, but pop-ups and webhooks hold their peace until the timer ends.</p>
+      <div class="notify-row" id="notifyMuteRow">
+        <select id="notifyMuteFor" class="btn small" aria-label="Silence notifications for">
+          <option value="15">15 minutes</option>
+          <option value="30" selected>30 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="240">4 hours</option>
+          <option value="480">8 hours</option>
+          <option value="1440">24 hours</option>
+        </select>
+        <button id="notifyMute" class="btn small" type="button">Silence notifications</button>
+        <button id="notifyUnmute" class="btn small" type="button" hidden>Unmute now</button>
+        <span id="notifyMuteState" class="muted small" role="status"></span>
       </div>
       <div class="btnrow">
         <button id="notifyTest" class="btn small" type="button">Send a test notification</button>
@@ -482,8 +493,19 @@
         <option value="out">Outgoing</option>
       </select>
       <button id="clearFirewallFilters" class="btn ghost small" type="button">Clear filters</button>
+      <button id="fwSelectVisible" class="btn ghost small" type="button">Select visible</button>
+      <button id="fwRemoveSelected" class="btn ghost small danger" type="button" hidden>Remove selected (0)</button>
     </div>
     <div id="firewallList" class="permission-list"><p class="muted">Select Firewall Rules to load inventory.</p></div>
+    <div id="fwBulkBar" class="fw-bulk-bar" hidden>
+      <span id="fwBulkCount" class="muted small">0 selected</span>
+      <div class="btnrow">
+        <button id="fwBulkClear" class="btn ghost small" type="button">Clear</button>
+        <button id="fwBulkAllow" class="btn ghost small" type="button">Allow selected</button>
+        <button id="fwBulkBlock" class="btn ghost small" type="button">Block selected</button>
+        <button id="fwBulkRemove" class="btn ghost small danger" type="button">Remove selected</button>
+      </div>
+    </div>
     <details id="removalHelp" class="removal-help">
       <summary>Can't manage from here, or prefer the terminal? Manual commands</summary>
       <pre id="removalHelpBody" class="mono"></pre>

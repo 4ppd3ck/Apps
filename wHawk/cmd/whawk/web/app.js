@@ -179,7 +179,7 @@ function renderStatus() {
     health.innerHTML = issues.length
       ? `<span>⚠️ ${issues.join(" ")}</span><button class="btn ghost small" type="button" id="healthOpenPosture">Posture &amp; rules →</button>`
       : "";
-    $("#healthOpenPosture")?.addEventListener("click", () => selectView("posture"));
+    $("#healthOpenPosture")?.addEventListener("click", () => selectView("settings"));
   }
 
   renderChecks();
@@ -313,17 +313,22 @@ function renderPorts() {
     <tbody>${filtered.map((p) => {
       const remote = address(p.remote_ip, p.remote_port);
       const remoteType = p.remote_ip ? ` <span class="tag">${esc(remoteTypeLabel(p.remote_type))}</span>` : "";
+      const blockBtn = p.remote_ip && p.remote_type === "public" && status?.wtower?.up
+        ? `<div><button type="button" class="btn ghost small port-block-ip" data-ip="${esc(p.remote_ip)}" title="Queue a firewall block for ${esc(p.remote_ip)} in wTower">⛔ Block IP</button></div>`
+        : "";
       return `<tr>
         <td class="mono port-address">${esc(address(p.local_ip, p.local_port))}</td>
         <td><strong>${esc(p.app)}</strong>${p.pid ? `<div class="muted small">PID ${esc(p.pid)}</div>` : ""}</td>
         <td><span class="tag">${esc(String(p.protocol || "unknown").toUpperCase())}</span><div class="muted small">${esc(p.source)}</div></td>
-        <td class="mono">${esc(remote)}${remoteType}</td>
+        <td class="mono">${esc(remote)}${remoteType}${blockBtn}</td>
         <td><span class="permission-status port-risk-${esc(p.risk)}">${esc(p.risk)} risk</span></td>
         <td><strong>${esc(p.state)}</strong>${p.service ? `<div class="muted small">${esc(p.service)} · ${esc(p.purpose)}</div>` : ""}
           <div class="port-advice">${esc(p.advice)}</div></td>
       </tr>`;
     }).join("")}</tbody>
   </table></div>`;
+  document.querySelectorAll("#portList .port-block-ip").forEach((b) =>
+    b.addEventListener("click", () => blockIPInWTower(b.dataset.ip, b)));
 }
 
 // verdictLabel renders the plain-English badge ("safe" / "suspicious" /
@@ -398,6 +403,11 @@ function renderAlerts() {
   $("#alertTime").value = alertFilter.window;
   $("#alertSort").value = alertFilter.sort;
   $("#hideAcked").checked = alertFilter.hideAcked;
+  if ($("#clearAlertFilters")) {
+    const isDefault = !alertAppFilter && !alertFilter.sev && !alertFilter.check &&
+      !alertFilter.state && !alertFilter.window && alertFilter.sort === "new" && alertFilter.hideAcked;
+    $("#clearAlertFilters").disabled = isDefault;
+  }
 
   const appNeedle = alertAppFilter.toLowerCase();
   const windowSecs = Number(alertFilter.window) || 0;
@@ -448,7 +458,7 @@ function renderAlerts() {
         <span>#${a.id}</span><span>${esc(a.check)}</span>
         <span>×${a.count}</span><span>${timeOf(a.first_ts)} → ${timeOf(a.ts)}</span>
       </div>
-      ${a.evidence ? `<pre class="evid">${esc(JSON.stringify(a.evidence, null, 1))}</pre>` : ""}
+      ${a.evidence ? `<details class="evid-wrap"${a.severity === "critical" || a.severity === "high" ? " open" : ""}><summary>Evidence</summary><pre class="evid">${esc(JSON.stringify(a.evidence, null, 1))}</pre></details>` : ""}
     </div>`).join("");
   document.querySelectorAll(".alert button.ack").forEach((b) =>
     b.addEventListener("click", async () => {
@@ -483,30 +493,10 @@ function renderAlerts() {
   // and hit counts only, never a popup; existing unacked rows are acked too
   document.querySelectorAll(".alert button.aack").forEach((b) =>
     b.addEventListener("click", () => toggleExclusion(b, "auto_ack", "auto-ack")));
-  // the AppScope bridge: queue a block rule for the alert's remote IP in
-  // the running monitor (it validates again; its Grant flow enforces it)
+  // the AppScope bridge: queue a block rule for a remote IP in the running
+  // monitor (it validates again; its Grant flow enforces it)
   document.querySelectorAll(".alert button.asblock").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const ip = b.dataset.ip;
-      if (!confirm(`Queue a firewall block for ${ip} in wTower?\n\n` +
-          `The rule appears in wTower's Blocked panel; if its blocking ` +
-          `grant is installed it enforces immediately, otherwise click ` +
-          `grant there once.`)) {
-        return;
-      }
-      b.disabled = true;
-      try {
-        const d = await api("/api/wtower/block", {
-          method: "POST",
-          body: JSON.stringify({ ip }),
-        });
-        const status = d.monitor?.status || "queued";
-        alert(`Block rule for ${ip} saved in wTower (status: ${status}).`);
-      } catch (e) {
-        alert("Could not reach wTower: " + e.message);
-      }
-      b.disabled = false;
-    }));
+    b.addEventListener("click", () => blockIPInWTower(b.dataset.ip, b)));
   document.querySelectorAll(".alert button.asunblock").forEach((b) =>
     b.addEventListener("click", async () => {
       b.disabled = true;
@@ -585,6 +575,29 @@ function evidenceRemoteIP(evidence) {
   return "";
 }
 
+async function blockIPInWTower(ip, btn) {
+  if (!ip) return;
+  if (!confirm(`Queue a firewall block for ${ip} in wTower?\n\n` +
+      `The rule appears in wTower's Blocked panel; if its blocking ` +
+      `grant is installed it enforces immediately, otherwise click ` +
+      `grant there once.`)) {
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const d = await api("/api/wtower/block", {
+      method: "POST",
+      body: JSON.stringify({ ip }),
+    });
+    const st = d.monitor?.status || "queued";
+    alert(`Block rule for ${ip} saved in wTower (status: ${st}).`);
+  } catch (e) {
+    alert("Could not reach wTower: " + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 // alertBlockBtn — "wHawk finds it, you approve it, wTower cuts it":
 // queues an IP block rule in the running wTower over loopback
 // (the rule lands behind wTower's own Grant/Validation guardrails).
@@ -594,6 +607,12 @@ function alertBlockBtn(evidence) {
   return `<button class="btn ghost small asblock" data-ip="${esc(ip)}"
     title="Queue a firewall block for ${esc(ip)} in wTower (lands as a queued rule in its Blocked panel)"
     >⛔ AppScope</button>`;
+}
+
+function appMetaText(app) {
+  return [app.identifier, app.path && app.path !== app.identifier ? app.path : ""]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function renderPermissions() {
@@ -699,7 +718,7 @@ function renderPermissions() {
     <article class="permission-app">
       <div class="permission-app-head">
         <div><h3>${esc(app.name)}</h3>
-          <div class="permission-app-meta">${esc(app.identifier)}${app.path ? ` · ${esc(app.path)}` : ""}</div></div>
+          <div class="permission-app-meta">${esc(appMetaText(app))}</div></div>
         <span class="tag">${esc(app.source || "unknown source")}</span>
       </div>
       <p class="muted small no-permissions">No permission grants reported by this platform source.</p>
@@ -714,7 +733,7 @@ function renderPermissions() {
           <span class="chevron" aria-hidden="true">▸</span>
           <span class="sens-app-title">
             <span class="sens-app-name">${esc(app.name)}</span>
-            <span class="permission-app-meta">${esc(app.identifier)}${app.path ? ` · ${esc(app.path)}` : ""}</span>
+            <span class="permission-app-meta">${esc(appMetaText(app))}</span>
           </span>
         </span>
         <span class="perm-head-right">
@@ -794,16 +813,53 @@ function renderFirewall() {
     $("#firewallList").innerHTML = `<p class="muted">${accesses.length ? "No firewall rules match these filters." : "No firewall rules reported for this platform."}</p>`;
     return;
   }
-  $("#firewallList").innerHTML = filtered.map(({ app, permissions }) => `
+  const bundleRoot = (path) => {
+    const s = String(path || "");
+    const idx = s.indexOf(".app/");
+    if (idx !== -1) return s.slice(0, idx + 4);
+    return s.endsWith(".app") ? s : "";
+  };
+  const groups = [];
+  const byKey = new Map();
+  for (const { app, permissions } of filtered) {
+    const root = bundleRoot(app.path);
+    const key = root
+      ? `bundle:${root.toLowerCase()}`
+      : `name:${String(app.name || app.identifier || app.path).toLowerCase()}`;
+    let g = byKey.get(key);
+    if (!g) {
+      g = { app, root, entries: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    } else if (root && app.path === root) {
+      g.app = app;
+    }
+    for (const p of permissions) g.entries.push({ app, p });
+  }
+  $("#firewallList").innerHTML = groups.map((g) => {
+    const distinctPaths = new Set(g.entries.map((e) => e.app.path).filter(Boolean));
+    const multiPath = distinctPaths.size > 1;
+    const headerMeta = g.root || (multiPath ? `${distinctPaths.size} paths` : appMetaText(g.app));
+    const src = g.entries[0].p.source || g.app.source || "unknown source";
+    return `
     <article class="permission-app">
       <div class="permission-app-head">
-        <div><h3>${esc(app.name)}</h3>
-          <div class="permission-app-meta">${esc(app.identifier)}${app.path ? ` · ${esc(app.path)}` : ""}</div></div>
-        <span class="tag">${esc(permissions[0].source || app.source || "unknown source")}</span>
+        <div><h3>${esc(g.app.name)}</h3>
+          <div class="permission-app-meta">${esc(headerMeta)}</div></div>
+        <span class="tag">${esc(src)}</span>
       </div>
-      <div class="permission-rows">${permissions.map((p) => `
+      <div class="permission-rows">${g.entries.map(({ app, p }) => {
+        const canRemove = app.path && (p.source === "macOS firewall" ||
+          (p.source === "Windows firewall" && app.identifier !== "windows.defender.firewall"));
+        const guarded = p.source === "macOS firewall" && !guardrailsOff && systemPathProtected(app.path);
+        const dir = p.dir === "out" ? "out" : "in";
+        const showPath = multiPath && app.path;
+        const detailHtml = showPath || p.detail
+          ? `<div class="permission-detail">${showPath ? `<span class="mono">${esc(app.path)}</span>${p.detail ? " — " : ""}` : ""}${esc(p.detail || "")}</div>`
+          : "";
+        return `
         <div class="permission-row">
-          <span class="permission-category">${esc(p.category)}</span>
+          <span class="permission-category">${canRemove ? `<label class="fw-pick" title="${guarded ? "Blocked by Guardrails (macOS system software)" : "Select for bulk removal"}"><input type="checkbox" class="fw-select" data-path="${esc(app.path)}" data-dir="${dir}" data-name="${esc(app.name)}" ${guarded ? "disabled" : ""}> ${esc(p.category)}</label>` : esc(p.category)}</span>
           <span class="permission-name">${esc(p.name)}</span>
           <span class="permission-side">
             <span class="permission-status ${esc(p.status)}">${esc(p.status)}</span>
@@ -811,10 +867,42 @@ function renderFirewall() {
             ${permissionRowActions(app, p)}
             ${p.scope ? `<span class="permission-scope">${esc(p.scope)}</span>` : ""}
           </span>
-          ${p.detail ? `<div class="permission-detail">${esc(p.detail)}</div>` : ""}
-        </div>`).join("")}</div>
-    </article>`).join("");
+          ${detailHtml}
+        </div>`;
+      }).join("")}</div>
+    </article>`;
+  }).join("");
   wirePermissionActions("#firewallList");
+  wireFirewallBulk();
+}
+
+function updateFirewallBulkUI() {
+  const boxes = [...document.querySelectorAll("#firewallList .fw-select:not(:disabled)")];
+  const checked = boxes.filter((b) => b.checked);
+  const rmBtn = $("#fwRemoveSelected");
+  const selBtn = $("#fwSelectVisible");
+  if (rmBtn) {
+    rmBtn.hidden = checked.length === 0;
+    rmBtn.textContent = `Remove selected (${checked.length})`;
+  }
+  const bulkBar = $("#fwBulkBar");
+  if (bulkBar) {
+    bulkBar.hidden = checked.length === 0;
+    const cnt = $("#fwBulkCount");
+    if (cnt) cnt.textContent = `${checked.length} firewall rule${checked.length === 1 ? "" : "s"} selected`;
+    const bulkRm = $("#fwBulkRemove");
+    if (bulkRm) bulkRm.textContent = `Remove selected (${checked.length})`;
+  }
+  if (selBtn) {
+    selBtn.disabled = boxes.length === 0;
+    selBtn.textContent = boxes.length > 0 && checked.length === boxes.length ? "Clear selection" : "Select visible";
+  }
+}
+
+function wireFirewallBulk() {
+  document.querySelectorAll("#firewallList .fw-select").forEach((cb) =>
+    cb.addEventListener("change", updateFirewallBulkUI));
+  updateFirewallBulkUI();
 }
 
 // Live Access ---------------------------------------------------------------
@@ -967,12 +1055,10 @@ function wireSensitiveGroups() {
 // one app), if any. App matched like exclusionFor; target matched on the full
 // string, case-insensitive.
 function targetExclusionFor(app, target) {
-  const lApp = String(app || "").toLowerCase();
   const lT = String(target || "").toLowerCase();
   if (!lT) return null;
   for (const x of exclusions) {
-    const lX = x.app.toLowerCase();
-    if (!(lX === lApp || lX.includes(lApp) || lApp.includes(lX))) continue;
+    if (!namesOverlap(x.app, app)) continue;
     const hit = (x.targets || []).find((t) => String(t.target || "").toLowerCase() === lT);
     if (hit) return hit;
   }
@@ -1028,19 +1114,41 @@ function prettyAppName(name) {
   return sName;
 }
 
+function containsAppTerm(haystack, needle) {
+  const lh = String(haystack || "").trim().toLowerCase();
+  const ln = String(needle || "").trim().toLowerCase();
+  if (!lh || !ln) return false;
+  if (lh === ln) return true;
+  for (let off = 0; off <= lh.length - ln.length;) {
+    const idx = lh.indexOf(ln, off);
+    if (idx < 0) return false;
+    if (idx === 0 || !/[a-z0-9]/i.test(lh[idx - 1])) return true;
+    off = idx + 1;
+  }
+  return false;
+}
+
+function mergeExclusions(matches) {
+  if (!matches.length) return null;
+  return matches.reduce((acc, x) => ({
+    app: acc.app || x.app,
+    watchdog: acc.watchdog || !!x.watchdog,
+    auto_ack: acc.auto_ack || !!x.auto_ack,
+    live: acc.live || !!x.live,
+    app_access: acc.app_access || !!x.app_access,
+    targets: [...acc.targets, ...(x.targets || [])],
+  }), { app: "", watchdog: false, auto_ack: false, live: false, app_access: false, targets: [] });
+}
+
 function exclusionFor(app) {
-  const lApp = app.toLowerCase();
-  return exclusions.find((x) => {
-    const lX = x.app.toLowerCase();
-    return lX === lApp || lX.includes(lApp) || lApp.includes(lX);
-  });
+  return mergeExclusions(exclusions.filter((x) => namesOverlap(x.app, app)));
 }
 
 // namesOverlap mirrors the server's containment match: either name
-// containing the other (case-insensitive) counts as the same app.
+// containing the other at a word/segment start boundary (case-insensitive)
+// counts as the same app.
 function namesOverlap(a, b) {
-  const la = String(a || "").toLowerCase(), lb = String(b || "").toLowerCase();
-  return !!la && !!lb && (la === lb || la.includes(lb) || lb.includes(la));
+  return containsAppTerm(a, b) || containsAppTerm(b, a);
 }
 
 async function loadExclusions() {
@@ -1067,12 +1175,8 @@ async function loadExclusions() {
 // Rows that fail this are likely uninstalled apps whose exclusion rows
 // lingered on.
 function appSeenNow(name) {
-  const ln = String(name || "").toLowerCase();
-  if (!ln) return false;
-  const overlaps = (v) => {
-    const lv = String(v || "").toLowerCase();
-    return !!lv && (lv === ln || lv.includes(ln) || ln.includes(lv));
-  };
+  if (!String(name || "").trim()) return false;
+  const overlaps = (v) => namesOverlap(v, name);
   if ((sensitiveData?.access || []).some((a) => overlaps(a.app))) return true;
   const papp = permissionApps().find((a) => overlaps(a.name) || overlaps(a.identifier));
   if (!papp) return false;
@@ -1153,13 +1257,8 @@ function renderExclusions() {
   const stateSel = $("#exclusionState").value;
   // Exclusion state is looked up across every name the row covers — the
   // server matches any of them, so the row must reflect the union.
-  const rowExclusion = (r) => exclusions.find((x) => {
-    const lX = String(x.app || "").toLowerCase();
-    return r.names.some((n) => {
-      const lN = n.toLowerCase();
-      return lN === lX || lN.includes(lX) || lX.includes(lN);
-    });
-  });
+  const rowExclusion = (r) =>
+    mergeExclusions(exclusions.filter((x) => r.names.some((n) => namesOverlap(x.app, n))));
   // apps the watchdog is alerting on lead the list — they are the ones the
   // user is here to silence; the full app inventory follows after them
   const firing = (r) => alerts.some((a) => !a.acked &&
@@ -1230,29 +1329,30 @@ function renderExclusions() {
     : x === "auto_ack" ? "auto-ack"
     : x === "live" ? "live access" : x === "app_access" ? "app access" : x).join(" · ")
     || "seen in exclusions";
-  const box = (app, field, x) => `
-    <input type="checkbox" data-app="${esc(app)}" data-field="${field}"
+  const box = (app, field, x, aliases) => `
+    <input type="checkbox" data-app="${esc(app)}" data-aliases="${esc(JSON.stringify(aliases))}" data-field="${field}"
       title="${field === "watchdog" ? "No alerts or notifications for this app"
         : field === "auto_ack" ? "This app's alerts are recorded pre-acked — history only, never a popup"
         : field === "live" ? "Hide this app from the Live Access tab"
         : "Hide this app from the App Access tab"}"
       ${x?.[field === "app_access" ? "app_access" : field] ? "checked" : ""}>`;
-  const targetRows = (x) => {
+  const targetRows = (x, aliases) => {
     // one row per app, so the matched exclusion's targets always render here
     if (!x || !(x.targets || []).length) return "";
     const app = x.app;
     const targets = x.targets || [];
+    const aliasesAttr = esc(JSON.stringify(aliases || []));
     return `<tr class="ex-targets"><td colspan="6">
       <div class="muted small ex-target-head">Per-target exclusions — apply to this app touching this one path only:</div>
       ${targets.map((t) => `
         <div class="ex-target">
           <span class="ex-target-path mono" title="${esc(t.target)}">${esc(t.target)}</span>
           <label class="chk" title="No popup when this app touches this one path">
-            <input type="checkbox" class="ex-target-box" data-app="${esc(app)}" data-target="${esc(t.target)}" data-field="watchdog" ${t.watchdog ? "checked" : ""}> no popup</label>
+            <input type="checkbox" class="ex-target-box" data-app="${esc(app)}" data-aliases="${aliasesAttr}" data-target="${esc(t.target)}" data-field="watchdog" ${t.watchdog ? "checked" : ""}> no popup</label>
           <label class="chk" title="Hide this one row from the Live Access tab">
-            <input type="checkbox" class="ex-target-box" data-app="${esc(app)}" data-target="${esc(t.target)}" data-field="live" ${t.live ? "checked" : ""}> hide row</label>
+            <input type="checkbox" class="ex-target-box" data-app="${esc(app)}" data-aliases="${aliasesAttr}" data-target="${esc(t.target)}" data-field="live" ${t.live ? "checked" : ""}> hide row</label>
           <button class="btn ghost small row-action danger ex-target-del" data-app="${esc(app)}"
-            data-target="${esc(t.target)}"
+            data-aliases="${aliasesAttr}" data-target="${esc(t.target)}"
             title="Remove this per-target exclusion (the app's other rows are untouched)">🗑</button>
         </div>`).join("")}
     </td></tr>`;
@@ -1272,22 +1372,25 @@ function renderExclusions() {
             </div>
           </div>
             ${notSeenNow(r) ? `<div class="permission-stale" title="No current scan sees this app — probably uninstalled, or only present in older alert history. Remove not-installed purges rows that carry a stored exclusion.">not seen in current scans</div>` : ""}</td>
-          <td>${box(r.name, "watchdog", x)}</td>
-          <td>${box(r.name, "auto_ack", x)}</td>
-          <td>${box(r.name, "live", x)}</td>
-          <td>${box(r.name, "app_access", x)}</td>
-          <td class="ex-del-cell"><button class="btn ghost small row-action danger ex-del" data-app="${esc(r.name)}"
+          <td>${box(r.name, "watchdog", x, r.names)}</td>
+          <td>${box(r.name, "auto_ack", x, r.names)}</td>
+          <td>${box(r.name, "live", x, r.names)}</td>
+          <td>${box(r.name, "app_access", x, r.names)}</td>
+          <td class="ex-del-cell"><button class="btn ghost small row-action danger ex-del" data-app="${esc(r.name)}" data-aliases="${esc(JSON.stringify(r.names))}"
             title="Delete this exclusion row entirely (scopes and per-target entries)">🗑</button></td>
-        </tr>${targetRows(x)}`;
+        </tr>${targetRows(x, r.names)}`;
       }).join("")}</tbody>
     </table>`;
   wireExclusions();
 }
 
 function wireExclusions() {
+  const parseAliases = (el) => {
+    try { return JSON.parse(el.dataset.aliases || "[]"); } catch { return []; }
+  };
   document.querySelectorAll("#exclusionList input[type='checkbox']").forEach((b) =>
     b.addEventListener("change", async () => {
-      const body = { app: b.dataset.app, field: b.dataset.field, value: b.checked };
+      const body = { app: b.dataset.app, aliases: parseAliases(b), field: b.dataset.field, value: b.checked };
       if (b.classList.contains("ex-target-box")) body.target = b.dataset.target;
       try {
         const d = await api("/api/exclusions", { method: "POST", body: JSON.stringify(body) });
@@ -1304,7 +1407,7 @@ function wireExclusions() {
     b.addEventListener("click", async () => {
       if (!confirm(`Delete the exclusion row for ${b.dataset.app}?\n\nIts scope ticks and per-target entries are removed. This does not change the app itself.`)) return;
       try {
-        const d = await api("/api/exclusions", { method: "POST", body: JSON.stringify({ app: b.dataset.app, remove: true }) });
+        const d = await api("/api/exclusions", { method: "POST", body: JSON.stringify({ app: b.dataset.app, aliases: parseAliases(b), remove: true }) });
         exclusions = d.exclusions || [];
         renderExclusions();
       } catch (e) {
@@ -1316,7 +1419,7 @@ function wireExclusions() {
       try {
         const d = await api("/api/exclusions", {
           method: "POST",
-          body: JSON.stringify({ app: b.dataset.app, target: b.dataset.target, remove: true }),
+          body: JSON.stringify({ app: b.dataset.app, aliases: parseAliases(b), target: b.dataset.target, remove: true }),
         });
         exclusions = d.exclusions || [];
         renderExclusions();
@@ -1564,14 +1667,12 @@ function selectView(view) {
   const exclusions = view === "exclusions";
   const ports = view === "ports";
   const resources = view === "resources";
-  const posture = view === "posture";
   const settings = view === "settings";
   const activity = sensitive || ports || permissions;
-  const rulesGrp = posture || firewall || exclusions;
+  const rulesGrp = firewall || exclusions;
   const overview = !activity && !rulesGrp && !settings && !resources;
 
   $("#dashboardView").hidden = !overview;
-  $("#postureView").hidden = !posture;
   $("#settingsView").hidden = !settings;
   $("#resourcesView").hidden = !resources;
   $("#portsView").hidden = !ports;
@@ -1587,7 +1688,6 @@ function selectView(view) {
   $("#resourcesTab")?.classList.toggle("selected", resources);
   $("#activityTab")?.classList.toggle("selected", activity);
   $("#rulesTab")?.classList.toggle("selected", rulesGrp);
-  $("#postureTab")?.classList.toggle("selected", posture);
   $("#settingsTab").classList.toggle("selected", settings);
   $("#portsTab").classList.toggle("selected", ports);
   $("#permissionsTab").classList.toggle("selected", permissions);
@@ -1599,7 +1699,6 @@ function selectView(view) {
   $("#resourcesTab")?.setAttribute("aria-selected", String(resources));
   $("#activityTab")?.setAttribute("aria-selected", String(activity));
   $("#rulesTab")?.setAttribute("aria-selected", String(rulesGrp));
-  $("#postureTab")?.setAttribute("aria-selected", String(posture));
   $("#settingsTab").setAttribute("aria-selected", String(settings));
   $("#portsTab").setAttribute("aria-selected", String(ports));
   $("#permissionsTab").setAttribute("aria-selected", String(permissions));
@@ -1612,11 +1711,13 @@ function selectView(view) {
   if (exclusions) loadExclusions();
   if (ports) loadPorts();
   if (resources) loadResources();
-  if (posture) loadPosture();
   if (settings) {
+    loadPosture();
     loadNotify();
     loadWatchPaths();
   }
+  const nextHash = overview ? "#overview" : `#${view}`;
+  if (location.hash !== nextHash) history.replaceState(null, "", nextHash);
 }
 
 // Resources: what is eating CPU and memory. The two tables take the top
@@ -1726,7 +1827,50 @@ function renderNotify(d) {
   $("#notifyMethod").textContent = !n ? "" : n.available
     ? `Shown with ${n.name}${also.length ? `, or failing that ${also.join(", ")}` : ""}`
     : "No notification tool found on this system";
+  renderNotifyMute();
 }
+
+// The snooze: notifications hold their peace until mute_until passes, while
+// alerts keep recording. Rendered from the server's clock answer; while
+// muted a one-minute timer keeps the remaining time honest.
+let muteTimer = null;
+
+function fmtMuteLeft() {
+  const until = Number(notifyData.mute_until) || 0;
+  const left = Math.max(0, until * 1000 - Date.now());
+  const m = Math.round(left / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
+
+function renderNotifyMute() {
+  const muted = !!notifyData.muted;
+  $("#notifyMute").hidden = muted;
+  $("#notifyUnmute").hidden = !muted;
+  $("#notifyMuteFor").hidden = muted;
+  $("#notifyMuteState").textContent = muted
+    ? `Muted — pop-ups and webhooks are silent for the next ${fmtMuteLeft()} (alerts still record).`
+    : "";
+  clearTimeout(muteTimer);
+  if (muted) muteTimer = setTimeout(renderNotifyMute, 30 * 1000);
+}
+
+async function setMute(minutes) {
+  const state = $("#notifyMuteState");
+  try {
+    const d = await api("/api/notify", {
+      method: "POST",
+      body: JSON.stringify({ mute_minutes: minutes }),
+    });
+    renderNotify(d);
+    state.textContent = minutes > 0 ? "Silenced." : "Unmuted.";
+  } catch (err) {
+    state.textContent = "Could not save: " + err.message;
+  }
+}
+
+$("#notifyMute")?.addEventListener("click", () =>
+  setMute(Number($("#notifyMuteFor").value) || 30));
+$("#notifyUnmute")?.addEventListener("click", () => setMute(0));
 
 async function loadNotify() {
   if (!$("#notifyBox")) return;
@@ -1895,8 +2039,7 @@ $("#dashboardTab").addEventListener("click", () => selectView("dashboard"));
 $("#resourcesTab")?.addEventListener("click", () => selectView("resources"));
 $("#refreshResources")?.addEventListener("click", () => loadResources());
 $("#activityTab")?.addEventListener("click", () => selectView("sensitive"));
-$("#rulesTab")?.addEventListener("click", () => selectView("posture"));
-$("#postureTab")?.addEventListener("click", () => selectView("posture"));
+$("#rulesTab")?.addEventListener("click", () => selectView("firewall"));
 $("#portsTab").addEventListener("click", () => selectView("ports"));
 $("#sensitiveTab").addEventListener("click", () => selectView("sensitive"));
 $("#permissionsTab").addEventListener("click", () => selectView("permissions"));
@@ -1908,8 +2051,6 @@ document.querySelectorAll(".posture-card").forEach((c) =>
     await api("/api/posture", { method: "POST", body: JSON.stringify({ posture: c.dataset.posture }) });
     loadPosture();
   }));
-$("#postureResetBase")?.addEventListener("click", () => $("#resetBase")?.click());
-$("#postureEditRaw")?.addEventListener("click", () => $("#editRules")?.click());
   $("#refreshExclusions").addEventListener("click", loadExclusions);
   $("#exclusionSearch").addEventListener("input", renderExclusions);
   $("#exclusionScope").addEventListener("change", renderExclusions);
@@ -2027,6 +2168,43 @@ $("#firewallSearch").addEventListener("input", renderFirewall);
 $("#firewallStatus").addEventListener("change", renderFirewall);
 $("#firewallSource").addEventListener("change", renderFirewall);
 $("#firewallDirection").addEventListener("change", renderFirewall);
+$("#fwSelectVisible")?.addEventListener("click", () => {
+  const boxes = [...document.querySelectorAll("#firewallList .fw-select:not(:disabled)")];
+  const allChecked = boxes.length > 0 && boxes.every((b) => b.checked);
+  boxes.forEach((b) => { b.checked = !allChecked; });
+  updateFirewallBulkUI();
+});
+$("#fwBulkClear")?.addEventListener("click", () => {
+  document.querySelectorAll("#firewallList .fw-select").forEach((b) => { b.checked = false; });
+  updateFirewallBulkUI();
+});
+const runFirewallBatch = async (action) => {
+  const checked = [...document.querySelectorAll("#firewallList .fw-select:checked:not(:disabled)")];
+  if (!checked.length) return;
+  const items = checked.map((b) => ({ path: b.dataset.path, dir: b.dataset.dir || "in" }));
+  const preview = checked.slice(0, 6).map((b) => `• ${b.dataset.name} (${b.dataset.path})`).join("\n");
+  const more = checked.length > 6 ? `\n…and ${checked.length - 6} more` : "";
+  const verb = { allow: "Allow incoming connections for", block: "Block incoming connections for", remove: "Remove" }[action];
+  if (!confirm(`${verb} ${checked.length} firewall rule(s)?\n\n${preview}${more}\n\n` +
+      (status?.os === "darwin" ? "Administrator approval will be requested once for the batch." : ""))) return;
+  const btns = [$("#fwRemoveSelected"), $("#fwBulkAllow"), $("#fwBulkBlock"), $("#fwBulkRemove")].filter(Boolean);
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    await api("/api/firewall/batch", {
+      method: "POST",
+      body: JSON.stringify({ action, items, override: guardrailsOff }),
+    });
+    loadPermissions();
+  } catch (e) {
+    alert("Failed: " + e.message);
+  } finally {
+    btns.forEach((b) => { b.disabled = false; });
+  }
+};
+$("#fwRemoveSelected")?.addEventListener("click", () => runFirewallBatch("remove"));
+$("#fwBulkRemove")?.addEventListener("click", () => runFirewallBatch("remove"));
+$("#fwBulkAllow")?.addEventListener("click", () => runFirewallBatch("allow"));
+$("#fwBulkBlock")?.addEventListener("click", () => runFirewallBatch("block"));
 $("#permissionSummary").addEventListener("click", (e) => {
   const button = e.target.closest("[data-permission-status]");
   if (!button) return;
@@ -2057,6 +2235,28 @@ $("#clearFirewallFilters").addEventListener("click", () => {
 });
 $("#alertCheck").addEventListener("change", (e) => { alertFilter.check = e.target.value; saveAlertPrefs(); renderAlerts(); });
 $("#alertState").addEventListener("change", (e) => { alertFilter.state = e.target.value; saveAlertPrefs(); renderAlerts(); });
+$("#clearAlertFilters")?.addEventListener("click", () => {
+  alertAppFilter = "";
+  alertFilter = { sev: "", state: "", check: "", window: "", sort: "new", hideAcked: true };
+  saveAlertPrefs();
+  renderAlerts();
+});
+$("#scanNow")?.addEventListener("click", async () => {
+  const btn = $("#scanNow");
+  if (!btn) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = "Scanning…";
+  try {
+    await api("/api/scan", { method: "POST" });
+    await Promise.all([loadStatus(), loadAlerts()]);
+  } catch (e) {
+    alert("Scan failed: " + e.message);
+  } finally {
+    btn.textContent = orig;
+    btn.disabled = false;
+  }
+});
 $("#ackAll").addEventListener("click", async () => {
   await api("/api/ack", { method: "POST", body: JSON.stringify({ all: true }) });
   loadAlerts();
@@ -2185,10 +2385,18 @@ function connectSSE() {
   es.onerror = () => { es.close(); setTimeout(connectSSE, 4000); };
 }
 
+const VALID_VIEWS = new Set(["overview", "dashboard", "resources", "sensitive", "ports", "permissions", "firewall", "exclusions", "settings"]);
+function viewFromHash() {
+  const v = location.hash.replace(/^#/, "");
+  return VALID_VIEWS.has(v) ? v : "overview";
+}
+window.addEventListener("hashchange", () => selectView(viewFromHash()));
+
 // boot ----------------------------------------------------------------------
 (async () => {
   loadAlertPrefs();
   await loadStatus();
+  selectView(viewFromHash());
   await loadAlerts();
   // exclusion state for the alert rows' 🔕 buttons (light fetch; the
   // Exclusions tab loads the full inventory on open as before)

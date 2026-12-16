@@ -395,6 +395,12 @@ func defaultGatewayIP() string {
 // minutes after the last Scan click.
 const LANRescanInterval = 5 * time.Minute
 
+// LANDeviceRetention is how long an unseen device stays in the list before
+// a background rescan drops it. Online ends at 10 minutes, so a device that
+// goes offline briefly stays visible under "Offline only" without piling up
+// stale rows from earlier networks or hours ago.
+const LANDeviceRetention = 30 * time.Minute
+
 // lanScanMu serializes scans: the dashboard's Scan button and the
 // background rescan can overlap, and two passes probing and writing at once
 // is wasted work.
@@ -573,6 +579,9 @@ func discoverLAN(ctx *Ctx, forget bool) ([]LANDevice, error) {
 	}
 	// names follow the devices: the book fills in whatever came back unnamed
 	restoreLANNames(ctx, lanNames(ctx))
+	if !forget {
+		pruneLANDevices(ctx, now-LANDeviceRetention.Seconds())
+	}
 	watchLANGrant(ctx, hidden)
 	return ListLANDevices(ctx)
 }
@@ -684,6 +693,15 @@ func forgetLANDevices(ctx *Ctx) map[string]bool {
 	}
 	_, _ = ctx.Store.db.Exec("DELETE FROM lan_devices")
 	return known
+}
+
+// pruneLANDevices drops rows whose last sighting is older than cutoff.
+// Custom names stay in the name book so a device that returns later gets
+// its name back.
+func pruneLANDevices(ctx *Ctx, cutoff float64) {
+	ctx.Store.mu.Lock()
+	_, _ = ctx.Store.db.Exec("DELETE FROM lan_devices WHERE last_seen < ?", cutoff)
+	ctx.Store.mu.Unlock()
 }
 
 func ListLANDevices(ctx *Ctx) ([]LANDevice, error) {

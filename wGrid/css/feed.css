@@ -2,14 +2,16 @@
    shared w-family design system (app.css). Modeled on the merged wTower
    dashboard's intel panel. */
 
-main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 60px; }
+main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 60px; display: flex; flex-direction: column; gap: 24px; }
 
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
-.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .panel-head h2 { margin: 0; font-size: 16px; }
 .head-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.panel-sub { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--dim); }
 .panel-foot { padding: 8px 16px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--dim); }
 .panel-foot + .panel-foot { border-top: none; }
+#apps-unmatched:empty { display: none; }
 
 .tag { display: inline-block; margin-left: 8px; padding: 2px 10px; border-radius: 999px;
   font-size: 11.5px; font-weight: 600; background: var(--teal-soft); color: var(--teal); vertical-align: 2px; }
@@ -30,7 +32,7 @@ main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 60px; }
   border-radius: 8px; padding: 7px 10px; font-size: 13px; }
 .filter:focus { outline: none; border-color: var(--teal); }
 
-.tbl-wrap { overflow-x: auto; }
+.panel .tbl-wrap { background: transparent; border: 0; border-radius: 0; box-shadow: none; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th { text-align: left; padding: 8px 14px; color: var(--dim); font-size: 11.5px; text-transform: uppercase;
   letter-spacing: .06em; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -42,6 +44,7 @@ td.dim, .dim { color: var(--dim); }
 td b { font-weight: 600; }
 
 td .btn { padding: 3px 9px; font-size: 12px; }
+td:last-child { text-align: right; text-overflow: clip; }
 
 /* Excel-style column resize: a drag handle on every header's right edge.
    Columns keep the design system's fixed layout + ellipsis by default;
@@ -55,3 +58,28 @@ td .btn { padding: 3px 9px; font-size: 12px; }
   width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
 .col-resizer:hover::after { background: var(--teal); }
 body.col-resizing { cursor: col-resize; -webkit-user-select: none; user-select: none; }
+
+/* Add-source modal popup */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(8, 10, 18, .65); backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-card {
+  width: 100%; max-width: 520px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(0,0,0,.55); overflow: hidden;
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+}
+.modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.modal-row { display: flex; flex-direction: column; gap: 5px; }
+.modal-row label { font-size: 12px; color: var(--dim); font-weight: 600; }
+.modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.modal-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+  padding: 12px 18px; border-top: 1px solid var(--line); background: var(--panel-2);
+}

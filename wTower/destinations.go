@@ -330,8 +330,10 @@ func destinationSummary(ctx *Ctx, since float64, scope string) ([]IPCountryRow, 
 				// IPs with no reverse-DNS record (most CDN/cloud nodes) would
 				// show as a bare address — the geo org ("Alibaba.com LLC",
 				// "Fastly, Inc.") is the honest name the internet does publish.
+				// Use the org as the grouping domain so multi-IP orgs merge.
 				if c.domain == dest && c.org != "" && c.label == "" {
 					c.label = c.org
+					c.domain = c.org
 				}
 			}
 			cells[key] = c

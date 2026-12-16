@@ -279,7 +279,7 @@ func customFolderRule(path string) Rule {
 			". Its contents are offered for cleaning as review — nothing is pre-selected, the guardrails still apply inside, and the folder itself is never moved. Remove it there to stop scanning it.",
 		Category: "Custom",
 		Safety:   "review",
-		Paths:    []string{filepath.Clean(path)},
+		Paths:    []string{filepath.Join(filepath.Clean(path), "*")},
 		origin:   originCustom,
 	}
 }

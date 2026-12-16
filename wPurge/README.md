@@ -8,10 +8,10 @@ login items… Descale finds the scale, shows you exactly what it is, and moves 
 Trash (never straight to deletion). Every session is journalled — after every rule — and
 restorable.
 
-| | |
-|---|---|
-| ![Home](docs/screenshots/home.png) | ![Guardrails](docs/screenshots/guardrails.png) |
-| ![Batch uninstall](docs/screenshots/batch-uninstall.png) | |
+| | | |
+|---|---|---|
+| ![Home](docs/screenshots/home.png) | ![Batch uninstall](docs/screenshots/batch-uninstall.png) | ![Traces](docs/screenshots/traces.png) |
+| ![Startup](docs/screenshots/startup.png) | | |
 
 ---
 
@@ -52,6 +52,7 @@ restorable.
   AppDeck apps (their removal is permanent) are skipped with a reason —
   uninstall AppDeck apps from the launcher's own batch select.
 - **🧹 Traces** — leftovers from apps already gone.
+- **🗑️ Empty bin** — the clean bar carries its own Empty bin button (the Trash on macOS/Linux, the Recycle Bin on Windows). It is the one permanent action: it asks for a separate confirmation, shows what it is about to delete, runs alone — never bundled with the selected rules — and is refused while the bin cannot be fully read.
 - **🚀 Startup manager** — see and toggle what launches at login. 📂 opens the
   item's own file in the file manager (user and system-wide); **Delete** moves just
   that file to the Trash — restorable, with an Undo in the toast — never the program

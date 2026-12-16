@@ -57,15 +57,15 @@ type TrafficSample struct {
 // NetState holds the latest connection table + per-app traffic rates +
 // interface totals history.
 type NetState struct {
-	mu           sync.Mutex
-	connections  []map[string]any
-	appRates     map[string]Rate
-	ifaces       map[string]Rate
-	history      []HistoryPoint
-	historyLen   int
-	updatedAt    float64
-	store        *Store
-	sessionStart float64
+	mu              sync.Mutex
+	connections     []map[string]any
+	appRates        map[string]Rate
+	ifaces          map[string]Rate
+	history         []HistoryPoint
+	historyLen      int
+	updatedAt       float64
+	store           *Store
+	sessionStart    float64
 	connBytes       map[string][2]int64        // best-effort per-connection counters
 	scopedRates     map[string]map[string]Rate // scope -> app -> Rate from per-socket deltas
 	lastConnBytesAt float64

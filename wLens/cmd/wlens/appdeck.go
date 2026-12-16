@@ -30,7 +30,12 @@ import (
 // environment ("" when wLens runs standalone — the install UI hides
 // itself).
 func launcherURL() string {
-	return strings.TrimRight(strings.TrimSpace(os.Getenv("APPDECK_LAUNCHER_URL")), "/")
+	for _, env := range []string{"APPDECK_LAUNCHER_URL", "APPDECK_BUS_URL"} {
+		if v := strings.TrimRight(strings.TrimSpace(os.Getenv(env)), "/"); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // repoURLRE matches the git-import forms AppDeck accepts: owner/repo and the

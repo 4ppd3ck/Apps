@@ -99,7 +99,7 @@ const state = {
   },
   siteDonutMode: "data",     // site donut colours: "time" | "data"
   reportExpanded: {},        // per report table: show all rows (vs top cap)
-  reportTableHidden: {},     // per report table: body hidden (header + foot stay)
+  reportTableHidden: { daily: true }, // start Data usage per day collapsed to graph-only
 };
 
 const RANGE_OPTS = [[5, "5 min"], [15, "15 min"], [30, "30 min"],
@@ -513,17 +513,20 @@ function addRow(tblId, cells, scope = "") {
   while (tbody.rows.length > MAX_ROWS) tbody.deleteRow(-1);
   applyFilter(tblId, tr);
 }
-const VISIBILITY_LABELS = {
+const TAB_MAX_LEN = 18;
+const PANEL_MAX_LEN = 36;
+const DEFAULT_VISIBILITY_LABELS = {
   "traffic-panel": "Traffic chart",
   "traffic-totals-panel": "Data transferred",
   "live-connections-panel": "Live connections",
   "geo-countries-panel": "Connections by country",
-  "sites-panel": "Sites & apps",
+  "sites-panel": "Destinations (sites & apps)",
   "lan-devices-panel": "LAN devices",
+  "wifi-tune-panel": "Wi-Fi Tuner",
   "connections-panel": "Connection history",
   "top-apps-panel": "Top apps",
   "connection-summary-panel": "Protocols & states",
-  "heatmap-panel": "Network activity by hour",
+  "heatmap-panel": "Connections by hour",
   "data-heatmap-panel": "Data usage by hour",
   "energy-apps-heatmap-panel": "App energy by hour",
   "events-heatmap-panel": "Privacy & file activity by hour",
@@ -532,7 +535,7 @@ const VISIBILITY_LABELS = {
   "battery-panel": "System vitals & power",
   "energy-panel": "Battery drain",
   "energy-apps-panel": "Per-app energy",
-  "energy-heatmap-panel": "Energy by hour",
+  "energy-heatmap-panel": "Energy by weekday & hour",
   "privacy-panel": "Privacy events",
   "files-panel": "File events",
   "network-panel": "Network events",
@@ -540,88 +543,105 @@ const VISIBILITY_LABELS = {
   "blocks-panel": "Firewall rules (block / allow)",
   "dns-panel": "DNS shield",
 };
+const DEFAULT_REPORT_PANEL_LABELS = {
+  "report-screen-panel": "Screen time",
+  "report-protos-panel": "Traffic types",
+  "report-sites-panel": "Site time",
+  "report-usage-panel": "Data usage per day",
+  "report-byapp-panel": "Data by app",
+};
+const VISIBILITY_LABELS = { ...DEFAULT_VISIBILITY_LABELS };
 
 /* Header tab -> the panels it shows. Every VISIBILITY_LABELS id belongs to
    exactly one tab; each tab's order is the panel's position in the saved
    dashboard layout order (one flat list server-side, filtered per tab), so
    an arrangement saved before the tabs existed keeps its relative order in
    each tab. The visibility menu below groups its checkboxes by this map. */
-const PANEL_VIEWS = {
+const DEFAULT_PANEL_VIEWS = {
   dashboard: ["traffic-totals-panel", "traffic-panel", "live-connections-panel",
     "top-apps-panel", "connection-summary-panel"],
-  network: ["geo-countries-panel", "sites-panel", "lan-devices-panel", "connections-panel", "visits-panel"],
+  network: ["geo-countries-panel", "sites-panel", "connections-panel", "visits-panel"],
+  recon: ["lan-devices-panel", "wifi-tune-panel"],
   events: ["privacy-panel", "files-panel", "network-panel", "system-panel"],
   protection: ["blocks-panel", "dns-panel"],
   system: ["energy-panel", "battery-panel", "energy-apps-panel"],
   heatmaps: ["heatmap-panel", "data-heatmap-panel", "energy-apps-heatmap-panel",
     "events-heatmap-panel", "domains-heatmap-panel", "energy-heatmap-panel"],
 };
-const PANEL_VIEW_LABELS = {
-  dashboard: "Dashboard", network: "Network", events: "Events",
+const DEFAULT_PANEL_VIEW_LABELS = {
+  dashboard: "Dashboard", network: "Network", recon: "Recon", events: "Events",
   protection: "Protection", system: "Battery & Power", heatmaps: "Heatmaps",
+  report: "Report", settings: "Settings",
 };
+const PANEL_VIEWS = Object.fromEntries(
+  Object.entries(DEFAULT_PANEL_VIEWS).map(([k, v]) => [k, [...v]]),
+);
+const PANEL_VIEW_LABELS = { ...DEFAULT_PANEL_VIEW_LABELS };
 
-async function loadTableVisibility() {
-  try {
-    const data = await getJSON("/api/table-visibility");
-    state.tableVisibility = data.visibility || {};
-    const holder = $("table-visibility-options");
-    // one checkbox per panel, grouped under its header tab (same ids as the
-    // /api/table-visibility persistence keys) with a per-tab panel count
-    holder.innerHTML = `<label class="visibility-all"><input type="checkbox" data-all="true"> All</label>` +
-      Object.entries(PANEL_VIEWS).map(([view, ids]) =>
-      `<div class="visibility-group">` +
-      `<div class="visibility-group-head"><span>${PANEL_VIEW_LABELS[view]}</span>` +
-      `<span class="visibility-group-count">${ids.length}</span></div>` +
-      ids.map((id) =>
-      `<label><input type="checkbox" data-panel="${id}" ` +
-      `${state.tableVisibility[id] !== false ? "checked" : ""}> ${VISIBILITY_LABELS[id]}</label>`).join("") +
-      `</div>`).join("");
-    const updateAll = () => {
-      const inputs = [...holder.querySelectorAll("input[data-panel]")];
-      const all = holder.querySelector("[data-all]");
-      all.checked = inputs.length > 0 &&
-        inputs.every((input) => input.checked);
-      all.indeterminate =
-        inputs.some((input) => input.checked) && inputs.some((input) => !input.checked);
-    };
-    updateAll();
-    holder.querySelectorAll("input").forEach((input) => {
-      input.addEventListener("change", async () => {
-        const changes = input.dataset.all === "true"
-          ? Object.fromEntries(Object.keys(VISIBILITY_LABELS).map((id) => [id, input.checked]))
-          : { [input.dataset.panel]: input.checked };
-        const previous = { ...state.tableVisibility };
-        Object.assign(state.tableVisibility, changes);
+function renderTableVisibilityMenu() {
+  const holder = $("table-visibility-options");
+  if (!holder) return;
+  holder.innerHTML = `<label class="visibility-all"><input type="checkbox" data-all="true"> All</label>` +
+    Object.entries(PANEL_VIEWS).map(([view, ids]) =>
+    `<div class="visibility-group">` +
+    `<div class="visibility-group-head"><span>${esc(PANEL_VIEW_LABELS[view])}</span>` +
+    `<span class="visibility-group-count">${ids.length}</span></div>` +
+    ids.map((id) =>
+    `<label><input type="checkbox" data-panel="${id}" ` +
+    `${state.tableVisibility[id] !== false ? "checked" : ""}> ${esc(VISIBILITY_LABELS[id])}</label>`).join("") +
+    `</div>`).join("");
+  const updateAll = () => {
+    const inputs = [...holder.querySelectorAll("input[data-panel]")];
+    const all = holder.querySelector("[data-all]");
+    all.checked = inputs.length > 0 &&
+      inputs.every((input) => input.checked);
+    all.indeterminate =
+      inputs.some((input) => input.checked) && inputs.some((input) => !input.checked);
+  };
+  updateAll();
+  holder.querySelectorAll("input").forEach((input) => {
+    input.addEventListener("change", async () => {
+      const changes = input.dataset.all === "true"
+        ? Object.fromEntries(Object.keys(VISIBILITY_LABELS).map((id) => [id, input.checked]))
+        : { [input.dataset.panel]: input.checked };
+      const previous = { ...state.tableVisibility };
+      Object.assign(state.tableVisibility, changes);
+      for (const checkbox of holder.querySelectorAll("input[data-panel]")) {
+        checkbox.checked = state.tableVisibility[checkbox.dataset.panel] !== false;
+      }
+      applyPanelDisplay();
+      updateAll();
+      try {
+        const response = await fetch("/api/table-visibility", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility: changes }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not save table visibility");
+        $("visibility-msg").textContent = "";
+      } catch (error) {
+        console.warn("table visibility", error);
+        $("visibility-msg").textContent = `Could not save visibility: ${error.message}`;
+        state.tableVisibility = previous;
         for (const checkbox of holder.querySelectorAll("input[data-panel]")) {
           checkbox.checked = state.tableVisibility[checkbox.dataset.panel] !== false;
         }
         applyPanelDisplay();
         updateAll();
-        try {
-          const response = await fetch("/api/table-visibility", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ visibility: changes }),
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || "Could not save table visibility");
-          $("visibility-msg").textContent = "";
-        } catch (error) {
-          console.warn("table visibility", error);
-          $("visibility-msg").textContent = `Could not save visibility: ${error.message}`;
-          state.tableVisibility = previous;
-          for (const checkbox of holder.querySelectorAll("input[data-panel]")) {
-            checkbox.checked = state.tableVisibility[checkbox.dataset.panel] !== false;
-          }
-          applyPanelDisplay();
-          updateAll();
-        }
-      });
+      }
     });
+  });
+}
+
+async function loadTableVisibility() {
+  try {
+    const data = await getJSON("/api/table-visibility");
+    state.tableVisibility = data.visibility || {};
+    renderTableVisibilityMenu();
     applyPanelDisplay();
   } catch (error) {
     console.warn("table visibility", error);
-    $("visibility-msg").textContent = `Could not load visibility: ${error.message}`;
+    if ($("visibility-msg")) $("visibility-msg").textContent = `Could not load visibility: ${error.message}`;
   }
 }
 
@@ -633,11 +653,37 @@ async function loadTableVisibility() {
    is skipped by the browser. */
 function applyPanelDisplay() {
   const viewPanels = PANEL_VIEWS[state.mainView] || null;
+  const hiddenTabs = state.uiPrefs?.hidden_tabs || {};
+  let visibleCount = 0;
   for (const [id] of Object.entries(VISIBILITY_LABELS)) {
     const panel = $(id);
     if (panel) {
       panel.hidden = state.tableVisibility[id] === false ||
         (viewPanels ? !viewPanels.includes(id) : false);
+      if (!panel.hidden && (!viewPanels || viewPanels.includes(id))) visibleCount++;
+    }
+  }
+  const emptyMsg = $("empty-tab-msg");
+  if (emptyMsg) {
+    emptyMsg.hidden = !viewPanels || visibleCount > 0;
+  }
+  // Hide any tab whose panels are all disabled/moved away, or explicitly hidden
+  for (const tabId of Object.keys(DEFAULT_PANEL_VIEWS)) {
+    const btn = $(`view-${tabId}`);
+    if (!btn) continue;
+    const hasVisiblePanel = (PANEL_VIEWS[tabId] || []).some((id) => state.tableVisibility[id] !== false);
+    btn.hidden = !!hiddenTabs[tabId] || !hasVisiblePanel;
+  }
+  const repBtn = $("view-report");
+  if (repBtn) repBtn.hidden = !!hiddenTabs.report;
+  // If the active tab just became hidden, switch to the first visible tab
+  const curBtn = $(`view-${state.mainView}`);
+  if (curBtn && curBtn.hidden && state.mainView !== "settings") {
+    const firstVis = [...document.querySelectorAll("#view-switch .view-btn")]
+      .find((b) => !b.hidden && b.id !== "view-settings");
+    if (firstVis) {
+      const nextView = firstVis.id.replace("view-", "");
+      setView(nextView, false);
     }
   }
 }
@@ -725,6 +771,14 @@ function setupPanelResize(panel, handle, save) {
     window.addEventListener("pointerup", end, { once: true });
     window.addEventListener("pointercancel", end, { once: true });
   });
+  handle.addEventListener("dblclick", (event) => {
+    event.preventDefault();
+    delete panel.dataset.layoutHeight;
+    panel.style.removeProperty("height");
+    panel.style.removeProperty("min-height");
+    panel.style.removeProperty("overflow");
+    save();
+  });
 }
 
 async function saveDashboardLayout() {
@@ -778,20 +832,15 @@ function applyDashboardLayout(layout) {
     const height = Number(layout.heights?.[panel.id]);
     if (Number.isFinite(height) && height >= 180 && height <= 1200) {
       panel.dataset.layoutHeight = String(height);
-      panel.style.height = `${height}px`;
-      panel.style.overflow = "auto";
+      panel.style.minHeight = `${height}px`;
+      panel.style.removeProperty("height");
+      panel.style.removeProperty("overflow");
     }
   }
   state.dashboardLayout = {
     ...layout,
-    locked: layout.locked === true,
+    locked: false,
   };
-  $("layout-lock-all").textContent = layout.locked ? "Unlock layout" : "Lock layout";
-  $("layout-lock-all").setAttribute("aria-pressed", String(layout.locked === true));
-  // the dashboard-wide lock is the only protection: it wins over edit mode
-  // and keeps the toggle dark until the layout is unlocked again
-  if (state.dashboardLayout.locked) state.layoutEditing = false;
-  $("layout-edit-toggle").disabled = state.dashboardLayout.locked;
   setLayoutEditing(container);
   for (const panel of validPanels) {
     setPanelCollapsed(panel, layout.collapsed?.[panel.id] === true);
@@ -835,13 +884,17 @@ function setPanelCollapsed(panel, collapsed) {
 function setLayoutEditing(container) {
   const dashboard = container.id === "dashboard-layout";
   const editing = dashboard ? state.layoutEditing === true : state.reportEditing === true;
-  const locked = dashboard ? layoutLocked() : reportLayoutLocked();
-  container.classList.toggle("layout-editing", editing && !locked);
+  container.classList.toggle("layout-editing", editing);
   const button = $(dashboard ? "layout-edit-toggle" : "report-edit-toggle");
-  button.setAttribute("aria-pressed", String(editing === true));
-  button.textContent = editing ? "Done editing" : "Edit layout";
+  if (button) {
+    button.setAttribute("aria-pressed", String(editing === true));
+    button.textContent = editing ? "Done editing" : "Edit layout";
+  }
+  if (dashboard && $("layout-default")) {
+    $("layout-default").hidden = !editing;
+  }
   for (const handle of container.querySelectorAll(".panel-resize-handle")) {
-    handle.hidden = !editing || locked;
+    handle.hidden = !editing;
   }
 }
 
@@ -910,7 +963,7 @@ function setupDashboardLayoutControls() {
 }
 
 function layoutLocked() {
-  return state.dashboardLayout?.locked === true;
+  return state.layoutEditing !== true;
 }
 
 /* Move `panel` to sit before/after `target` inside the active tab's panel
@@ -951,22 +1004,39 @@ async function loadDashboardLayout() {
   }
 }
 
-$("layout-lock-all").addEventListener("click", () => {
-  state.dashboardLayout = state.dashboardLayout || defaultDashboardLayout();
-  state.dashboardLayout.locked = !state.dashboardLayout.locked;
-  // locking protects the arrangement, so it also leaves edit mode
-  if (state.dashboardLayout.locked) state.layoutEditing = false;
-  applyDashboardLayout(state.dashboardLayout);
-  saveDashboardLayout();
-});
-
 $("layout-edit-toggle").addEventListener("click", () => {
-  if (layoutLocked()) return;   // the global lock guards the arrangement
   state.layoutEditing = !state.layoutEditing;
   setLayoutEditing($("dashboard-layout"));
 });
 
-$("layout-default").addEventListener("click", () => {
+$("layout-default").addEventListener("click", async () => {
+  const custom = state.customDefault;
+  if (custom && custom.dashboard_layout) {
+    applyDashboardLayout(custom.dashboard_layout);
+    for (const panel of $("dashboard-layout").querySelectorAll(":scope > .panel")) {
+      syncWidthSelect(panel);
+      if (!custom.dashboard_layout.heights?.[panel.id]) {
+        delete panel.dataset.layoutHeight;
+        panel.style.removeProperty("height");
+        panel.style.removeProperty("min-height");
+        panel.style.removeProperty("overflow");
+      }
+    }
+    saveDashboardLayout();
+    if (custom.ui_prefs) {
+      applyUIPrefs(custom.ui_prefs);
+      postJSON("/api/ui-prefs", { prefs: custom.ui_prefs }).catch(() => {});
+    }
+    if (custom.table_visibility) {
+      state.tableVisibility = { ...custom.table_visibility };
+      applyPanelDisplay();
+      fetch("/api/table-visibility", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visibility: state.tableVisibility }),
+      }).catch(() => {});
+    }
+    return;
+  }
   const layout = defaultDashboardLayout();
   applyDashboardLayout(layout);
   for (const panel of $("dashboard-layout").querySelectorAll(":scope > .panel")) {
@@ -974,6 +1044,7 @@ $("layout-default").addEventListener("click", () => {
     if (!layout.heights[panel.id]) {
       delete panel.dataset.layoutHeight;
       panel.style.removeProperty("height");
+      panel.style.removeProperty("min-height");
       panel.style.removeProperty("overflow");
     }
   }
@@ -995,7 +1066,7 @@ function defaultDashboardLayout() {
 
 function defaultPanelOrder() {
   return ["traffic-totals-panel", "traffic-panel", "live-connections-panel",
-    "geo-countries-panel", "sites-panel", "lan-devices-panel",
+    "geo-countries-panel", "sites-panel", "lan-devices-panel", "wifi-tune-panel",
     "connections-panel", "top-apps-panel", "connection-summary-panel",
     "heatmap-panel", "data-heatmap-panel", "energy-apps-heatmap-panel",
     "events-heatmap-panel", "domains-heatmap-panel", "visits-panel", "energy-panel", "battery-panel",
@@ -2093,11 +2164,13 @@ function countryBlockBtnHTML(cc) {
 /* name for an IP row: geo/rDNS hostname when known, else the owning org,
    else the bare IP (title always carries the IP so nothing is hidden) */
 function ipNameCellHTML(row) {
-  const name = row.reverse || row.org || row.ip;
   const tip = [row.ip, row.reverse, row.org].filter(Boolean).join(" · ");
-  const isIP = name === row.ip;
-  return `<span class="${isIP ? "mono" : ""}" title="${esc(tip)}">` +
-    `${esc(name)}${isIP ? "" : ""}</span>`;
+  if (row.reverse && row.reverse !== row.ip) {
+    return `<span title="${esc(tip)}">${esc(row.reverse)}</span> ` +
+      `<span class="dest-domain mono">${esc(row.ip)}</span>`;
+  }
+  const orgTag = row.org ? ` <span class="dest-domain">${esc(row.org)}</span>` : "";
+  return `<span class="mono" title="${esc(tip)}">${esc(row.ip)}</span>${orgTag}`;
 }
 
 function countryFlatRowHTML(row) {
@@ -4791,13 +4864,14 @@ function refreshVisitsOptions() {
     $("visits-app").innerHTML = '<option value="">All apps</option>' +
       apps.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
   });
-  const sites = [...new Map((state.visits || [])
-    .map((v) => [v.domain, v.label || v.domain])).entries()]
-    .sort((a, b) => a[1].localeCompare(b[1]));
+  // Deduplicate by display name (v.label || v.domain) so multi-IP orgs like
+  // Alibaba.com LLC appear once instead of once per IP.
+  const siteNames = [...new Set((state.visits || []).map((v) => v.label || v.domain))]
+    .sort((a, b) => a.localeCompare(b));
   keepSelectSelection($("visits-site"), () => {
     $("visits-site").innerHTML = '<option value="">All sites</option>' +
-      sites.map(([domain, name]) =>
-        `<option value="${esc(domain)}">${esc(name)}</option>`).join("");
+      siteNames.map((name) =>
+        `<option value="${esc(name)}">${esc(name)}</option>`).join("");
   });
 }
 
@@ -4810,35 +4884,131 @@ function visitNameHTML(v) {
 }
 
 function renderVisits() {
+  if (!state.expandedVisitGroups) state.expandedVisitGroups = new Set();
   const query = $("filter-visits").value.trim().toLowerCase();
   const app = $("visits-app").value;
   const site = $("visits-site").value;
   const rows = (state.visits || []).filter((v) =>
     (!app || v.app === app) &&
-    (!site || v.domain === site) &&
+    (!site || (v.label || v.domain) === site) &&
     (!query || `${v.domain} ${v.label || ""} ${v.app} ${v.country || ""}`
       .toLowerCase().includes(query)));
-  const sorted = sortRowsBy(rows, state.sortVisits);
-  $("tbl-visits").tBodies[0].innerHTML = sorted.map((v) => {
-    const closed = v.open
-      ? '<span class="badge b-allow" title="a connection of this visit is still up — the network has not closed yet">still open</span>'
-      : `<span class="dim">${fmtTime(v.ended ?? v.last)}</span>`;
-    const ips = (v.ips || []).join("\n");
-    return `<tr>` +
-      `<td title="${esc(ips)}">${visitNameHTML(v)}</td>` +
-      `<td class="dim">${esc(v.app)}</td>` +
-      `<td class="dim">${fmtTime(v.started)}</td>` +
+
+  const groupMap = new Map();
+  for (const v of rows) {
+    const key = v.label || v.domain;
+    let g = groupMap.get(key);
+    if (!g) {
+      g = {
+        key,
+        domain: key,
+        cc: v.cc || "",
+        apps: new Set(),
+        started: v.started,
+        ended: v.ended ?? v.last,
+        open: !!v.open,
+        span: 0,
+        active: 0,
+        bytes_in: 0,
+        bytes_out: 0,
+        connections: 0,
+        visits: [],
+      };
+      groupMap.set(key, g);
+    }
+    if (!g.cc && v.cc) g.cc = v.cc;
+    if (v.app) g.apps.add(v.app);
+    if (v.started < g.started) g.started = v.started;
+    const vEnd = v.ended ?? v.last;
+    if (vEnd > g.ended) g.ended = vEnd;
+    if (v.open) g.open = true;
+    g.span += v.span || 0;
+    g.active += v.active || 0;
+    g.bytes_in += v.bytes_in || 0;
+    g.bytes_out += v.bytes_out || 0;
+    g.connections += v.connections || 0;
+    g.visits.push(v);
+  }
+  const groups = [...groupMap.values()].map((g) => ({
+    ...g,
+    app: g.apps.size === 1 ? [...g.apps][0] : `${g.apps.size} apps`,
+    vstarted: g.started,
+    vended: g.open ? Number.MAX_SAFE_INTEGER : g.ended,
+  }));
+  const sortedGroups = sortRowsBy(groups, state.sortVisits);
+
+  $("tbl-visits").tBodies[0].innerHTML = sortedGroups.map((g) => {
+    const expanded = state.expandedVisitGroups.has(g.key);
+    const expandBtn = `<button class="connection-expand" type="button" ` +
+      `data-visit-group="${esc(encodeURIComponent(g.key))}" aria-expanded="${expanded}" ` +
+      `title="${expanded ? "Hide" : "Show"} site visits">${expanded ? "−" : "+"}</button>`;
+    const cc = g.cc ? flagImgHTML(g.cc) + " " : "";
+    const visitBadge = g.visits.length > 1
+      ? ` <span class="dim">(${g.visits.length} visits)</span>` : "";
+    const closed = g.open
+      ? '<span class="badge b-allow" title="a connection of this visit is still up">still open</span>'
+      : `<span class="dim">${fmtTime(g.ended)}</span>`;
+    const summaryRow = `<tr class="connection-process-row">` +
+      `<td class="connection-app-cell">${expandBtn}${cc}<span class="connection-app">${esc(g.key)}</span>${visitBadge}</td>` +
+      `<td class="dim" title="${esc([...g.apps].join(", "))}">${esc(g.app)}</td>` +
+      `<td class="dim">${fmtTime(g.started)}</td>` +
       `<td>${closed}</td>` +
-      `<td class="dim" title="wall clock from first to last network activity">${fmtDuration(v.span)}</td>` +
-      `<td class="dim" title="summed connection lifetimes (no idle gaps)">${fmtDuration(v.active)}</td>` +
-      `<td class="mono" title="${ips ? "per-connection counters of this visit" : ""}">${fmtBytes(v.bytes_in)}</td>` +
-      `<td class="mono">${fmtBytes(v.bytes_out)}</td>` +
-      `<td>${v.connections}</td>` +
+      `<td class="dim">${fmtDuration(g.span)}</td>` +
+      `<td class="dim">${fmtDuration(g.active)}</td>` +
+      `<td class="mono">${fmtBytes(g.bytes_in)}</td>` +
+      `<td class="mono">${fmtBytes(g.bytes_out)}</td>` +
+      `<td>${g.connections}</td>` +
       `</tr>`;
+    if (!expanded) return summaryRow;
+    const childRows = sortRowsBy(g.visits, state.sortVisits).map((v) => {
+      const vClosed = v.open
+        ? '<span class="badge b-allow" title="a connection of this visit is still up — the network has not closed yet">still open</span>'
+        : `<span class="dim">${fmtTime(v.ended ?? v.last)}</span>`;
+      const ips = (v.ips || []).join("\n");
+      const ccFlag = v.cc ? flagImgHTML(v.cc) + " " : "";
+      const endpoint = v.domain && v.domain !== g.key ? v.domain : ((v.ips && v.ips[0]) || v.domain || "—");
+      return `<tr>` +
+        `<td class="mono" title="${esc(ips)}">${ccFlag}${esc(endpoint)}</td>` +
+        `<td class="dim">${esc(v.app)}</td>` +
+        `<td class="dim">${fmtTime(v.started)}</td>` +
+        `<td>${vClosed}</td>` +
+        `<td class="dim" title="wall clock from first to last network activity">${fmtDuration(v.span)}</td>` +
+        `<td class="dim" title="summed connection lifetimes (no idle gaps)">${fmtDuration(v.active)}</td>` +
+        `<td class="mono" title="${ips ? "per-connection counters of this visit" : ""}">${fmtBytes(v.bytes_in)}</td>` +
+        `<td class="mono">${fmtBytes(v.bytes_out)}</td>` +
+        `<td>${v.connections}</td>` +
+        `</tr>`;
+    }).join("");
+    const detail = `<tr class="connection-detail-row"><td colspan="9"><div class="tbl-wrap"><table>` +
+      `<thead><tr><th>Endpoint / IP</th><th>App</th><th>Started</th><th>Closed</th>` +
+      `<th>Span</th><th>Active</th><th>&darr; In</th><th>&uarr; Out</th><th>Conns</th></tr></thead>` +
+      `<tbody>${childRows}</tbody></table></div></td></tr>`;
+    return summaryRow + detail;
   }).join("") ||
     '<tr><td colspan="9" class="dim">no site visits in this window — ' +
     'open some pages and come back (history keeps what the retention window holds)</td></tr>';
 }
+
+$("tbl-visits")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-visit-group]");
+  if (!btn) return;
+  if (!state.expandedVisitGroups) state.expandedVisitGroups = new Set();
+  const key = decodeURIComponent(btn.dataset.visitGroup);
+  if (state.expandedVisitGroups.has(key)) state.expandedVisitGroups.delete(key);
+  else state.expandedVisitGroups.add(key);
+  renderVisits();
+});
+
+$("visits-expand-all")?.addEventListener("click", () => {
+  if (!state.expandedVisitGroups) state.expandedVisitGroups = new Set();
+  for (const v of state.visits || []) state.expandedVisitGroups.add(v.label || v.domain);
+  renderVisits();
+});
+
+$("visits-collapse-all")?.addEventListener("click", () => {
+  if (state.expandedVisitGroups) state.expandedVisitGroups.clear();
+  renderVisits();
+});
 
 const VISIT_COLS = ["domain", "app", "vstarted", "vended", "span", "active",
   "bytes_in", "bytes_out", "connections"];
@@ -4911,14 +5081,18 @@ const REPORT_SECTION_LABELS = {
    localStorage, so a wiped browser just lands on Dashboard). */
 function setView(view, persist = true) {
   const report = view === "report";
+  const settings = view === "settings";
   state.mainView = view;
   $("report-view").hidden = !report;
-  $("dashboard-layout").hidden = report;
+  if ($("settings-view")) $("settings-view").hidden = !settings;
+  $("dashboard-layout").hidden = report || settings;
   // dashboard-only chrome (summary cards, toolbar with panel menus) makes
-  // no sense over the report page
-  document.querySelector(".toolbar").style.display = report ? "none" : "";
-  document.querySelector(".cards").style.display = report ? "none" : "";
-  const hideHist = view === "system" || view === "heatmaps";
+  // no sense over the report or settings page
+  const hideCards = report || settings;
+  document.querySelector(".cards").style.display = hideCards ? "none" : "";
+  if ($("layout-edit-toggle")) $("layout-edit-toggle").hidden = hideCards;
+  if ($("layout-default")) $("layout-default").hidden = hideCards || state.layoutEditing !== true;
+  const hideHist = view === "system" || view === "heatmaps" || report || settings;
   if ($("hist-range-wrap")) $("hist-range-wrap").style.display = hideHist ? "none" : "";
   if ($("hist-range-sep")) $("hist-range-sep").style.display = hideHist ? "none" : "";
   for (const button of document.querySelectorAll("#view-switch .view-btn")) {
@@ -4937,6 +5111,7 @@ function setView(view, persist = true) {
     }).catch(() => {});
   }
   if (report) loadReport();
+  if (settings) renderSettingsView();
 }
 
 async function loadViewPref() {
@@ -4954,7 +5129,7 @@ async function loadViewPref() {
   let tab = "dashboard";
   try {
     const saved = localStorage.getItem("wtower.view");
-    if (saved && PANEL_VIEWS[saved]) tab = saved;
+    if (saved && (PANEL_VIEWS[saved] || saved === "settings")) tab = saved;
   } catch { /* localStorage unavailable */ }
   setView(tab, false);
 }
@@ -5140,9 +5315,12 @@ const reportEmptyRow = (cols, text) =>
 const REPORT_ROW_CAP = 15;
 
 function reportTableFoot(table, total, shown) {
-  let html = `<button class="purge-btn" data-report-table-toggle="${table}">` +
-    `${state.reportTableHidden[table] ? "expand table" : "collapse table"}</button>`;
-  if (total > REPORT_ROW_CAP) {
+  const hidden = !!state.reportTableHidden[table];
+  const toggleLabel = hidden
+    ? (total > 0 ? `expand table (${total})` : "expand table")
+    : "collapse table";
+  let html = `<button class="purge-btn" data-report-table-toggle="${table}">${toggleLabel}</button>`;
+  if (!hidden && total > REPORT_ROW_CAP) {
     html = `<button class="purge-btn" data-report-expand="${table}">` +
       `${state.reportExpanded[table] ? "Show top " + REPORT_ROW_CAP : "Show all " + total + " rows"}</button>` + html;
   }
@@ -5156,9 +5334,20 @@ function reportCap(table, rows) {
 // apply the collapsed state to one report table: the whole table folds
 // away (header included) — the foot button is the way back
 function applyReportTableHidden(table) {
-  const tbl = $("tbl-report-" + table);
-  if (tbl) tbl.closest(".tbl-wrap").classList
-    .toggle("table-collapsed", !!state.reportTableHidden[table]);
+  const tbl = $("tbl-report-" + (table === "daily" ? "usage" : table));
+  if (!tbl) return;
+  const hidden = !!state.reportTableHidden[table];
+  tbl.closest(".tbl-wrap")?.classList.toggle("table-collapsed", hidden);
+  const panel = tbl.closest(".panel");
+  if (panel) {
+    panel.classList.toggle("table-collapsed-panel", hidden);
+    if (hidden) {
+      panel.style.removeProperty("height");
+      panel.style.removeProperty("min-height");
+    } else if (panel.dataset.layoutHeight) {
+      panel.style.minHeight = `${panel.dataset.layoutHeight}px`;
+    }
+  }
 }
 
 /* ---- donut charts (hand-rolled SVG; click a segment or legend entry to
@@ -5284,6 +5473,7 @@ function renderScreenTime(st) {
     tbl.innerHTML = reportEmptyRow(4, "no app_switch events in this window");
     $("report-donut-screen").innerHTML = "";
     $("report-screen-idle").textContent = "";
+    $("report-foot-screen").innerHTML = reportTableFoot("screen", 0, 0);
     return;
   }
   const rows = sortRowsBy(reportFiltered(all, "screen"), state.reportSort.screen);
@@ -5393,11 +5583,12 @@ function renderUsage(d) {
   const days = d.usage_by_day || [];
   drawReportUsage(days);
   const rows = sortRowsBy(reportFiltered(days, "daily"), state.reportSort.daily);
-  const tbl = $("tbl-report-usage").querySelector("tbody");
+  const tblEl = $("tbl-report-usage");
+  const tbl = tblEl.querySelector("tbody");
+  const tfoot = tblEl.querySelector("tfoot");
   const totIn = days.reduce((s, r) => s + r.bytes_in, 0);
   const totOut = days.reduce((s, r) => s + r.bytes_out, 0);
-  $("report-usage-total").textContent =
-    days.length ? `· ↓${fmtBytes(totIn)} ↑${fmtBytes(totOut)}` : "";
+  if ($("report-usage-total")) $("report-usage-total").textContent = "";
   const shownDays = reportCap("daily", rows);
   tbl.innerHTML = shownDays.map((r) => `
     <tr data-day="${esc(r.day)}"${r.day === state.reportDaySel ? ' class="hl"' : ""}>
@@ -5409,7 +5600,13 @@ function renderUsage(d) {
     reportEmptyRow(4, days.length
       ? "nothing matches the filter"
       : "the daily rollup fills as the monitor records traffic (it starts with this version)");
+  if (tfoot) {
+    tfoot.innerHTML = days.length
+      ? `<tr class="total-row"><td>Total</td><td>${fmtBytes(totIn)}</td><td>${fmtBytes(totOut)}</td><td>${fmtBytes(totIn + totOut)}</td></tr>`
+      : "";
+  }
   $("report-foot-usage").innerHTML = reportTableFoot("daily", rows.length, shownDays.length);
+  applyReportTableHidden("daily");
 }
 
 /* daily-usage bar chart: stacked in (accent) / out (green) per local day,
@@ -5489,6 +5686,7 @@ function renderUsageApps(rows) {
       "start with this version; the sites table still totals the window</div>";
     tbl.innerHTML = reportEmptyRow(4, "the daily rollup fills as the monitor records traffic");
     $("report-donut-byapp").innerHTML = "";
+    $("report-foot-byapp").innerHTML = reportTableFoot("byapp", 0, 0);
     return;
   }
   const max = Math.max(...rows.map((r) => r.bytes_in + r.bytes_out), 1);
@@ -5514,6 +5712,7 @@ function renderUsageApps(rows) {
     all.map((r) => ({ key: r.key, label: r.key, value: r.bytes_in + r.bytes_out }))
       .sort((a, b) => b.value - a.value), {
       format: fmtBytes,
+      centerLabel: fmtBytes(all.reduce((s, r) => s + r.bytes_in + r.bytes_out, 0)),
       aria: "data share by app",
       selected: state.reportFilters.byapp,
       onClick: (key) =>
@@ -5541,6 +5740,7 @@ function renderProtos(protos) {
       key: p.proto, label: p.proto, value: p.bytes_in + p.bytes_out,
     })), {
       format: fmtBytes,
+      centerLabel: fmtBytes(protos.reduce((s, p) => s + p.bytes_in + p.bytes_out, 0)),
       aria: "data share by protocol",
       selected: state.reportFilters.protos,
       onClick: (key) =>
@@ -5570,7 +5770,7 @@ function defaultReportLayout() {
 }
 
 function reportLayoutLocked() {
-  return state.reportLayout?.locked === true;
+  return state.reportEditing !== true;
 }
 
 function applyReportLayout(layout) {
@@ -5595,24 +5795,15 @@ function applyReportLayout(layout) {
     const height = Number(layout.heights?.[panel.id]);
     if (Number.isFinite(height) && height >= 180 && height <= 1200) {
       panel.dataset.layoutHeight = String(height);
-      panel.style.height = `${height}px`;
-      panel.style.overflow = "auto";
+      panel.style.minHeight = `${height}px`;
+      panel.style.removeProperty("height");
+      panel.style.removeProperty("overflow");
     }
   }
   state.reportLayout = {
     ...layout,
-    locked: layout.locked === true,
+    locked: false,
   };
-  // the report-wide lock is the only protection: it wins over edit mode and
-  // keeps the toggle dark until the layout is unlocked again
-  if (state.reportLayout.locked) state.reportEditing = false;
-  const lockAll = $("report-lock-all");
-  if (lockAll) {
-    lockAll.textContent = layout.locked ? "Unlock layout" : "Lock layout";
-    lockAll.setAttribute("aria-pressed", String(layout.locked === true));
-  }
-  const editToggle = $("report-edit-toggle");
-  if (editToggle) editToggle.disabled = state.reportLayout.locked;
   setLayoutEditing($("report-view"));
   for (const panel of validPanels) {
     setPanelCollapsed(panel, layout.collapsed?.[panel.id] === true);
@@ -5742,19 +5933,10 @@ function setupReportLayoutControls() {
       container.insertBefore(dragged, before ? panel : panel.nextElementSibling);
     });
   }
-  const lockAll = $("report-lock-all");
-  if (lockAll && !lockAll.dataset.wired) {
-    lockAll.dataset.wired = "true";
-    lockAll.addEventListener("click", () => {
-      state.reportLayout = state.reportLayout || defaultReportLayout();
-      state.reportLayout.locked = !reportLayoutLocked();
-      // locking protects the arrangement, so it also leaves edit mode
-      if (state.reportLayout.locked) state.reportEditing = false;
-      applyReportLayout(state.reportLayout);
-      saveReportLayout();
-    });
-    $("report-edit-toggle").addEventListener("click", () => {
-      if (reportLayoutLocked()) return;   // the global lock guards the arrangement
+  const editToggle = $("report-edit-toggle");
+  if (editToggle && !editToggle.dataset.wired) {
+    editToggle.dataset.wired = "true";
+    editToggle.addEventListener("click", () => {
       state.reportEditing = !state.reportEditing;
       setLayoutEditing($("report-view"));
     });
@@ -5783,8 +5965,8 @@ $("report-view").addEventListener("click", (e) => {
   state.reportExpanded[table] = !state.reportExpanded[table];
   if (state.report) renderReport(state.report);
 });
-for (const view of [...Object.keys(PANEL_VIEWS), "report"]) {
-  $(`view-${view}`).addEventListener("click", () => setView(view));
+for (const view of [...Object.keys(DEFAULT_PANEL_VIEWS), "report", "settings"]) {
+  $(`view-${view}`)?.addEventListener("click", () => setView(view));
 }
 const Now = () => Date.now() / 1000; // epoch seconds, matching the server
 const dtLocalValue = (ts) => {
@@ -5926,8 +6108,647 @@ loadDNS();
 loadAllHeatmaps();
 loadEnergy();
 loadVisits();
+loadWifiTune();
+loadUIPrefs();
 loadRetention();
 loadViewPref();
+
+function setPanelTitleText(panelId, label) {
+  const panel = $(panelId);
+  if (!panel) return;
+  const h2 = panel.querySelector(".panel-head h2");
+  if (!h2) return;
+  let span = h2.querySelector(".panel-title-text");
+  if (!span) {
+    for (const node of [...h2.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
+        span = document.createElement("span");
+        span.className = "panel-title-text";
+        span.textContent = node.textContent.trim();
+        node.replaceWith(span);
+        break;
+      }
+    }
+  }
+  if (span) span.textContent = label;
+}
+
+const DEFAULT_TAB_ORDER = ["dashboard", "network", "recon", "events", "protection", "system", "heatmaps", "report"];
+
+function applyUIPrefs(prefs) {
+  state.uiPrefs = prefs || { tab_names: {}, panel_names: {}, panel_tabs: {}, tab_order: [], hidden_tabs: {} };
+  const tabNames = state.uiPrefs.tab_names || {};
+  const panelNames = state.uiPrefs.panel_names || {};
+  const panelTabs = state.uiPrefs.panel_tabs || {};
+  const savedOrder = Array.isArray(state.uiPrefs.tab_order) ? state.uiPrefs.tab_order : [];
+  const order = [
+    ...savedOrder.filter((t) => DEFAULT_TAB_ORDER.includes(t)),
+    ...DEFAULT_TAB_ORDER.filter((t) => !savedOrder.includes(t)),
+  ];
+
+  const nav = $("view-switch");
+  if (nav) {
+    for (const tabId of [...order, "settings"]) {
+      const btn = $(`view-${tabId}`);
+      if (btn) nav.append(btn);
+    }
+  }
+
+  for (const [tabId, defLabel] of Object.entries(DEFAULT_PANEL_VIEW_LABELS)) {
+    const lbl = tabNames[tabId] || defLabel;
+    PANEL_VIEW_LABELS[tabId] = lbl;
+    const btn = $(`view-${tabId}`);
+    if (btn) btn.textContent = lbl;
+  }
+
+  for (const [panelId, defLabel] of Object.entries(DEFAULT_VISIBILITY_LABELS)) {
+    const lbl = panelNames[panelId] || defLabel;
+    VISIBILITY_LABELS[panelId] = lbl;
+    setPanelTitleText(panelId, lbl);
+  }
+  for (const [panelId, defLabel] of Object.entries(DEFAULT_REPORT_PANEL_LABELS)) {
+    setPanelTitleText(panelId, panelNames[panelId] || defLabel);
+  }
+
+  for (const tabId of Object.keys(DEFAULT_PANEL_VIEWS)) {
+    PANEL_VIEWS[tabId] = [];
+  }
+  for (const [defTab, ids] of Object.entries(DEFAULT_PANEL_VIEWS)) {
+    for (const id of ids) {
+      const target = panelTabs[id] && PANEL_VIEWS[panelTabs[id]] ? panelTabs[id] : defTab;
+      PANEL_VIEWS[target].push(id);
+    }
+  }
+
+  renderTableVisibilityMenu();
+  applyPanelDisplay();
+}
+
+async function loadUIPrefs() {
+  try {
+    const d = await getJSON("/api/ui-prefs");
+    state.customDefault = d.has_custom_default ? d.custom_default : null;
+    applyUIPrefs(d.prefs);
+  } catch (e) { console.warn("ui-prefs", e); }
+}
+
+function renderSettingsView() {
+  const tabsEl = $("settings-tabs-list");
+  const panelsEl = $("settings-panels-list");
+  if (!tabsEl || !panelsEl) return;
+  const prefs = state.uiPrefs || { tab_names: {}, panel_names: {}, panel_tabs: {} };
+  const tabNames = prefs.tab_names || {};
+  const panelNames = prefs.panel_names || {};
+  const panelTabs = prefs.panel_tabs || {};
+
+  const bindCounter = (input, maxLen) => {
+    const counter = input.parentElement.querySelector(".settings-char");
+    const update = () => {
+      const len = input.value.trim().length;
+      counter.textContent = `${len}/${maxLen}`;
+      counter.classList.toggle("near-max", len >= maxLen - 2);
+    };
+    input.addEventListener("input", update);
+    update();
+  };
+
+  const savedTabOrder = Array.isArray(prefs.tab_order) ? prefs.tab_order : [];
+  const curTabOrder = [
+    ...savedTabOrder.filter((t) => DEFAULT_TAB_ORDER.includes(t)),
+    ...DEFAULT_TAB_ORDER.filter((t) => !savedTabOrder.includes(t)),
+  ];
+  const hiddenTabs = prefs.hidden_tabs || {};
+
+  tabsEl.className = "settings-tabs-grid";
+  tabsEl.innerHTML = curTabOrder.map((tabId) => {
+    const defLabel = DEFAULT_PANEL_VIEW_LABELS[tabId];
+    const val = tabNames[tabId] || defLabel;
+    const checked = !hiddenTabs[tabId];
+    return `<div class="settings-row settings-row-tab" data-settings-tab="${esc(tabId)}">` +
+      `<button type="button" class="settings-drag" draggable="true" title="Drag to reorder tab">&#8942;&#8942;</button>` +
+      `<input type="checkbox" class="settings-chk" data-tab-visible="${esc(tabId)}" title="Show or hide this tab"${checked ? " checked" : ""}>` +
+      `<input class="filter settings-input" type="text" maxlength="${TAB_MAX_LEN}" ` +
+      `data-tab-name="${esc(tabId)}" value="${esc(val)}" placeholder="${esc(defLabel)}" title="Default: ${esc(defLabel)}">` +
+      `<span class="settings-char">0/${TAB_MAX_LEN}</span>` +
+      `<span class="settings-move"><button type="button" data-tab-up="${esc(tabId)}" title="Move tab earlier">&uarr;</button><button type="button" data-tab-dn="${esc(tabId)}" title="Move tab later">&darr;</button></span>` +
+      `</div>`;
+  }).join("");
+  tabsEl.querySelectorAll("input[data-tab-name]").forEach((inp) => bindCounter(inp, TAB_MAX_LEN));
+  tabsEl.querySelectorAll("[data-tab-up]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = btn.closest(".settings-row-tab");
+      const prev = row?.previousElementSibling;
+      if (row && prev) tabsEl.insertBefore(row, prev);
+    });
+  });
+  tabsEl.querySelectorAll("[data-tab-dn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = btn.closest(".settings-row-tab");
+      const next = row?.nextElementSibling;
+      if (row && next) tabsEl.insertBefore(next, row);
+    });
+  });
+  let draggedTabRow = null;
+  tabsEl.querySelectorAll(".settings-drag").forEach((grip) => {
+    const row = grip.closest(".settings-row-tab");
+    grip.addEventListener("dragstart", (e) => {
+      draggedTabRow = row;
+      row.classList.add("settings-row-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", row.dataset.settingsTab);
+    });
+    grip.addEventListener("dragend", () => {
+      row.classList.remove("settings-row-dragging");
+      draggedTabRow = null;
+    });
+  });
+  tabsEl.querySelectorAll(".settings-row-tab").forEach((row) => {
+    row.addEventListener("dragover", (e) => {
+      if (!draggedTabRow || draggedTabRow === row) return;
+      e.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2 || e.clientX < rect.left + rect.width / 2;
+      tabsEl.insertBefore(draggedTabRow, before ? row : row.nextElementSibling);
+    });
+  });
+
+  const tabOptions = Object.keys(DEFAULT_PANEL_VIEWS);
+  const domOrder = [...$("dashboard-layout").querySelectorAll(":scope > .panel")].map((p) => p.id);
+  const movableIds = [
+    ...domOrder.filter((id) => DEFAULT_VISIBILITY_LABELS[id]),
+    ...Object.keys(DEFAULT_VISIBILITY_LABELS).filter((id) => !domOrder.includes(id)),
+  ];
+  const byTab = Object.fromEntries(tabOptions.map((t) => [t, []]));
+  for (const id of movableIds) {
+    const defTab = Object.entries(DEFAULT_PANEL_VIEWS).find(([, ids]) => ids.includes(id))?.[0] || "dashboard";
+    const curTab = panelTabs[id] && byTab[panelTabs[id]] ? panelTabs[id] : defTab;
+    byTab[curTab].push({ id, defLabel: DEFAULT_VISIBILITY_LABELS[id], curTab, movable: true });
+  }
+  const reportDomOrder = [...$("report-view").querySelectorAll(":scope > .panel[data-section]")].map((p) => p.id);
+  const reportIds = [
+    ...reportDomOrder.filter((id) => DEFAULT_REPORT_PANEL_LABELS[id]),
+    ...Object.keys(DEFAULT_REPORT_PANEL_LABELS).filter((id) => !reportDomOrder.includes(id)),
+  ];
+  const groups = [
+    ...tabOptions.map((tabId) => ({
+      tabId,
+      title: PANEL_VIEW_LABELS[tabId] || DEFAULT_PANEL_VIEW_LABELS[tabId],
+      movableTab: true,
+      items: byTab[tabId],
+    })),
+    {
+      tabId: "report",
+      title: PANEL_VIEW_LABELS.report || DEFAULT_PANEL_VIEW_LABELS.report,
+      movableTab: false,
+      items: reportIds.map((id) =>
+        ({ id, defLabel: DEFAULT_REPORT_PANEL_LABELS[id], curTab: "report", movable: false })),
+    },
+  ];
+
+  const renderPanelRow = ({ id, defLabel, curTab, movable }) => {
+    const val = panelNames[id] || defLabel;
+    const dragCtrl = `<button type="button" class="settings-drag" draggable="true" title="Drag to reorder">&#8942;&#8942;</button>`;
+    const visCtrl = movable
+      ? `<input type="checkbox" class="settings-chk" data-panel-visible="${esc(id)}" title="Show or hide this panel"${state.tableVisibility[id] !== false ? " checked" : ""}>`
+      : `<span></span>`;
+    const tabCtrl = movable
+      ? `<select class="filter" data-panel-tab="${esc(id)}">` +
+        tabOptions.map((t) => `<option value="${esc(t)}"${t === curTab ? " selected" : ""}>${esc(PANEL_VIEW_LABELS[t] || DEFAULT_PANEL_VIEW_LABELS[t])}</option>`).join("") +
+        `</select>`
+      : `<span class="settings-fixed">Report</span>`;
+    const moveCtrl = `<span class="settings-move"><button type="button" data-move-up="${esc(id)}" title="Move up">&uarr;</button><button type="button" data-move-dn="${esc(id)}" title="Move down">&darr;</button></span>`;
+    return `<div class="settings-row settings-row-panel" data-settings-panel="${esc(id)}" data-movable="${movable ? "1" : "0"}">` +
+      dragCtrl +
+      visCtrl +
+      `<input class="filter settings-input" type="text" maxlength="${PANEL_MAX_LEN}" ` +
+      `data-panel-name="${esc(id)}" value="${esc(val)}" placeholder="${esc(defLabel)}" title="Default: ${esc(defLabel)}">` +
+      `<span class="settings-char">0/${PANEL_MAX_LEN}</span>` +
+      tabCtrl +
+      moveCtrl +
+      `</div>`;
+  };
+
+  panelsEl.className = "settings-panels-groups";
+  panelsEl.innerHTML = groups.map((g) => `
+    <div class="settings-tab-group" data-settings-group="${esc(g.tabId)}">
+      <div class="settings-tab-group-head">
+        <span class="settings-tab-group-title">
+          ${g.movableTab ? `<input type="checkbox" class="settings-chk" data-group-all="${esc(g.tabId)}" title="Show or hide all panels in this tab">` : ""}
+          <span>${esc(g.title)}</span>
+        </span>
+        <span class="visibility-group-count">${g.items.length}</span>
+      </div>
+      ${g.items.length ? g.items.map(renderPanelRow).join("") : '<div class="settings-empty dim" style="font-size:11.5px;padding:4px 0">No panels in this tab</div>'}
+    </div>`).join("");
+
+  const syncGroupCountsAndChecks = () => {
+    panelsEl.querySelectorAll(".settings-tab-group").forEach((grp) => {
+      const rows = [...grp.querySelectorAll(".settings-row-panel")];
+      const cnt = grp.querySelector(".visibility-group-count");
+      if (cnt) cnt.textContent = String(rows.length);
+      const emptyEl = grp.querySelector(".settings-empty");
+      if (rows.length === 0 && !emptyEl) {
+        const div = document.createElement("div");
+        div.className = "settings-empty dim";
+        div.style.cssText = "font-size:11.5px;padding:4px 0";
+        div.textContent = "No panels in this tab";
+        grp.append(div);
+      } else if (rows.length > 0 && emptyEl) {
+        emptyEl.remove();
+      }
+      const allChk = grp.querySelector("input[data-group-all]");
+      if (allChk) {
+        const chks = [...grp.querySelectorAll("input[data-panel-visible]")];
+        allChk.checked = chks.length > 0 && chks.every((c) => c.checked);
+        allChk.indeterminate = chks.some((c) => c.checked) && chks.some((c) => !c.checked);
+        allChk.disabled = chks.length === 0;
+      }
+    });
+  };
+  syncGroupCountsAndChecks();
+
+  panelsEl.querySelectorAll("input[data-panel-name]").forEach((inp) => bindCounter(inp, PANEL_MAX_LEN));
+  panelsEl.querySelectorAll("input[data-panel-visible]").forEach((chk) => {
+    chk.addEventListener("change", async () => {
+      const id = chk.dataset.panelVisible;
+      const previous = { ...state.tableVisibility };
+      state.tableVisibility[id] = chk.checked;
+      applyPanelDisplay();
+      syncGroupCountsAndChecks();
+      try {
+        await postJSON("/api/table-visibility", { visibility: { [id]: chk.checked } });
+      } catch (e) {
+        state.tableVisibility = previous;
+        chk.checked = state.tableVisibility[id] !== false;
+        applyPanelDisplay();
+        syncGroupCountsAndChecks();
+        if ($("settings-msg")) {
+          $("settings-msg").textContent = `Could not save visibility: ${e.message}`;
+          $("settings-msg").style.color = "var(--red)";
+        }
+      }
+    });
+  });
+
+  panelsEl.querySelectorAll("input[data-group-all]").forEach((allChk) => {
+    allChk.addEventListener("change", async () => {
+      const grp = allChk.closest(".settings-tab-group");
+      const chks = [...grp.querySelectorAll("input[data-panel-visible]")];
+      const changes = {};
+      const previous = { ...state.tableVisibility };
+      for (const c of chks) {
+        c.checked = allChk.checked;
+        changes[c.dataset.panelVisible] = allChk.checked;
+        state.tableVisibility[c.dataset.panelVisible] = allChk.checked;
+      }
+      applyPanelDisplay();
+      syncGroupCountsAndChecks();
+      try {
+        await postJSON("/api/table-visibility", { visibility: changes });
+      } catch (e) {
+        state.tableVisibility = previous;
+        for (const c of chks) c.checked = state.tableVisibility[c.dataset.panelVisible] !== false;
+        applyPanelDisplay();
+        syncGroupCountsAndChecks();
+      }
+    });
+  });
+
+  const syncDomOrderFromSettings = (isReport = false) => {
+    if (isReport) {
+      const container = $("report-view");
+      const rIds = [...panelsEl.querySelectorAll('[data-settings-group="report"] [data-settings-panel]')]
+        .map((row) => row.dataset.settingsPanel);
+      for (const id of rIds) {
+        const p = $(id);
+        if (p) container.append(p);
+      }
+      saveReportLayout();
+      return;
+    }
+    const container = $("dashboard-layout");
+    const ids = [...panelsEl.querySelectorAll('[data-movable="1"]')]
+      .map((row) => row.dataset.settingsPanel)
+      .filter((id) => DEFAULT_VISIBILITY_LABELS[id]);
+    for (const id of ids) {
+      const p = $(id);
+      if (p) container.append(p);
+    }
+    saveDashboardLayout();
+  };
+
+  panelsEl.querySelectorAll("[data-move-up]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = btn.closest(".settings-row-panel");
+      const prev = row?.previousElementSibling;
+      if (row && prev && prev.dataset.settingsPanel) {
+        row.parentElement.insertBefore(row, prev);
+        syncDomOrderFromSettings(row.dataset.movable !== "1");
+      }
+    });
+  });
+  panelsEl.querySelectorAll("[data-move-dn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = btn.closest(".settings-row-panel");
+      const next = row?.nextElementSibling;
+      if (row && next && next.dataset.settingsPanel) {
+        row.parentElement.insertBefore(next, row);
+        syncDomOrderFromSettings(row.dataset.movable !== "1");
+      }
+    });
+  });
+
+  let draggedRow = null;
+  panelsEl.querySelectorAll(".settings-drag").forEach((grip) => {
+    const row = grip.closest(".settings-row-panel");
+    grip.addEventListener("dragstart", (e) => {
+      draggedRow = row;
+      row.classList.add("settings-row-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", row.dataset.settingsPanel);
+    });
+    grip.addEventListener("dragend", () => {
+      row.classList.remove("settings-row-dragging");
+      panelsEl.querySelectorAll(".settings-tab-group.drag-over").forEach((g) => g.classList.remove("drag-over"));
+      const wasReport = row.dataset.movable !== "1";
+      draggedRow = null;
+      syncGroupCountsAndChecks();
+      syncDomOrderFromSettings(wasReport);
+    });
+  });
+  panelsEl.querySelectorAll(".settings-row-panel").forEach((row) => {
+    row.addEventListener("dragover", (e) => {
+      if (!draggedRow || draggedRow === row) return;
+      const sameFamily = draggedRow.dataset.movable === row.dataset.movable;
+      if (!sameFamily) return;
+      e.preventDefault();
+      const targetGrp = row.closest(".settings-tab-group");
+      if (draggedRow.dataset.movable === "1" && targetGrp) {
+        const sel = draggedRow.querySelector("select[data-panel-tab]");
+        if (sel && targetGrp.dataset.settingsGroup && sel.value !== targetGrp.dataset.settingsGroup) {
+          sel.value = targetGrp.dataset.settingsGroup;
+        }
+      }
+      const rect = row.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      row.parentElement.insertBefore(draggedRow, before ? row : row.nextElementSibling);
+      syncGroupCountsAndChecks();
+    });
+  });
+  panelsEl.querySelectorAll(".settings-tab-group").forEach((grp) => {
+    grp.addEventListener("dragover", (e) => {
+      if (!draggedRow || draggedRow.dataset.movable !== "1" || grp.dataset.settingsGroup === "report") return;
+      e.preventDefault();
+      grp.classList.add("drag-over");
+      if (draggedRow.parentElement !== grp && !e.target.closest(".settings-row-panel")) {
+        grp.append(draggedRow);
+        const sel = draggedRow.querySelector("select[data-panel-tab]");
+        if (sel) sel.value = grp.dataset.settingsGroup;
+        syncGroupCountsAndChecks();
+      }
+    });
+    grp.addEventListener("dragleave", (e) => {
+      if (!grp.contains(e.relatedTarget)) grp.classList.remove("drag-over");
+    });
+  });
+
+  const applyFilter = () => {
+    const q = ($("settings-panel-filter")?.value || "").trim().toLowerCase();
+    panelsEl.querySelectorAll(".settings-tab-group").forEach((grp) => {
+      let shown = 0;
+      grp.querySelectorAll(".settings-row-panel").forEach((row) => {
+        const name = (row.querySelector("input[data-panel-name]")?.value || "").toLowerCase();
+        const defName = (row.querySelector("input[data-panel-name]")?.placeholder || "").toLowerCase();
+        const hit = !q || name.includes(q) || defName.includes(q);
+        row.hidden = !hit;
+        if (hit) shown++;
+      });
+      grp.hidden = q !== "" && shown === 0;
+    });
+  };
+  const filterInput = $("settings-panel-filter");
+  if (filterInput) {
+    filterInput.oninput = applyFilter;
+    applyFilter();
+  }
+}
+
+function collectSettingsFormPrefs() {
+  const tab_names = {};
+  const tab_order = [];
+  const hidden_tabs = {};
+  document.querySelectorAll("#settings-tabs-list .settings-row-tab").forEach((row) => {
+    const id = row.dataset.settingsTab;
+    if (id) tab_order.push(id);
+    const inp = row.querySelector("input[data-tab-name]");
+    const val = inp?.value.trim() || "";
+    if (val && val !== DEFAULT_PANEL_VIEW_LABELS[id]) tab_names[id] = val;
+    const chk = row.querySelector("input[data-tab-visible]");
+    if (chk && !chk.checked) hidden_tabs[id] = true;
+  });
+  const panel_names = {};
+  document.querySelectorAll("#settings-panels-list input[data-panel-name]").forEach((inp) => {
+    const id = inp.dataset.panelName;
+    const val = inp.value.trim();
+    const def = DEFAULT_VISIBILITY_LABELS[id] || DEFAULT_REPORT_PANEL_LABELS[id];
+    if (val && val !== def) panel_names[id] = val;
+  });
+  const panel_tabs = {};
+  document.querySelectorAll("#settings-panels-list select[data-panel-tab]").forEach((sel) => {
+    const id = sel.dataset.panelTab;
+    const defTab = Object.entries(DEFAULT_PANEL_VIEWS).find(([, ids]) => ids.includes(id))?.[0];
+    if (sel.value && sel.value !== defTab) panel_tabs[id] = sel.value;
+  });
+  return { tab_names, panel_names, panel_tabs, tab_order, hidden_tabs };
+}
+
+$("settings-apply")?.addEventListener("click", () => {
+  const msg = $("settings-msg");
+  applyUIPrefs(collectSettingsFormPrefs());
+  renderSettingsView();
+  if ($("settings-discard")) $("settings-discard").hidden = false;
+  if (msg) {
+    msg.textContent = "Preview active (unsaved — click Save to keep)";
+    msg.style.color = "var(--amber)";
+  }
+});
+
+$("settings-discard")?.addEventListener("click", async () => {
+  const msg = $("settings-msg");
+  await loadUIPrefs();
+  renderSettingsView();
+  if ($("settings-discard")) $("settings-discard").hidden = true;
+  if (msg) {
+    msg.textContent = "Preview discarded";
+    msg.style.color = "var(--dim)";
+    setTimeout(() => { msg.textContent = ""; }, 3000);
+  }
+});
+
+$("settings-save")?.addEventListener("click", async () => {
+  const msg = $("settings-msg");
+  try {
+    const res = await postJSON("/api/ui-prefs", { prefs: collectSettingsFormPrefs() });
+    applyUIPrefs(res.prefs);
+    renderSettingsView();
+    if ($("settings-discard")) $("settings-discard").hidden = true;
+    if (msg) {
+      msg.textContent = "Saved";
+      msg.style.color = "var(--green)";
+      setTimeout(() => { msg.textContent = ""; }, 4000);
+    }
+  } catch (e) {
+    if (msg) {
+      msg.textContent = e.message;
+      msg.style.color = "var(--red)";
+    }
+  }
+});
+
+$("settings-save-default")?.addEventListener("click", async () => {
+  const msg = $("settings-msg");
+  try {
+    await postJSON("/api/ui-prefs", { prefs: collectSettingsFormPrefs() });
+    const res = await postJSON("/api/ui-prefs", { save_default: true });
+    state.customDefault = res.has_custom_default ? res.custom_default : null;
+    applyUIPrefs(res.prefs);
+    renderSettingsView();
+    if ($("settings-discard")) $("settings-discard").hidden = true;
+    if (msg) {
+      msg.textContent = "Saved as your default arrangement";
+      msg.style.color = "var(--green)";
+      setTimeout(() => { msg.textContent = ""; }, 4000);
+    }
+  } catch (e) {
+    if (msg) {
+      msg.textContent = e.message;
+      msg.style.color = "var(--red)";
+    }
+  }
+});
+
+$("settings-reset")?.addEventListener("click", async () => {
+  if (!confirm("Reset all tab names, panel names, tab placements, and custom default back to shipped defaults?")) {
+    return;
+  }
+  const msg = $("settings-msg");
+  try {
+    const res = await postJSON("/api/ui-prefs", { reset: true });
+    state.customDefault = null;
+    applyUIPrefs(res.prefs);
+    renderSettingsView();
+    if ($("settings-discard")) $("settings-discard").hidden = true;
+    if (msg) {
+      msg.textContent = "Restored shipped defaults";
+      msg.style.color = "var(--green)";
+      setTimeout(() => { msg.textContent = ""; }, 4000);
+    }
+  } catch (e) {
+    if (msg) {
+      msg.textContent = e.message;
+      msg.style.color = "var(--red)";
+    }
+  }
+});
+
+let wifiTunePollTimer = null;
+
+async function loadWifiTune() {
+  try {
+    const d = await getJSON("/api/wifi-tune");
+    renderWifiTune(d);
+    if (d.running && !wifiTunePollTimer) {
+      wifiTunePollTimer = setInterval(loadWifiTune, 3000);
+    } else if (!d.running && wifiTunePollTimer) {
+      clearInterval(wifiTunePollTimer);
+      wifiTunePollTimer = null;
+    }
+  } catch (e) { console.warn("wifi-tune", e); }
+}
+
+function renderWifiTune(d) {
+  const btn = $("wifi-tune-run");
+  const statusEl = $("wifi-tune-status");
+  if (btn) {
+    btn.disabled = !!d.running;
+    btn.textContent = d.running ? "Running test…" : "Run Wi-Fi test";
+  }
+  if (statusEl) {
+    if (d.running) {
+      statusEl.style.display = "";
+      statusEl.className = "tag tag-est";
+      statusEl.textContent = "testing (~30–90s)…";
+    } else if (d.last_error) {
+      statusEl.style.display = "";
+      statusEl.className = "tag tag-err";
+      statusEl.textContent = d.last_error;
+    } else {
+      statusEl.style.display = "none";
+    }
+  }
+  const recsEl = $("wifi-tune-recs");
+  if (recsEl) {
+    const recs = d.recommendations || [];
+    recsEl.innerHTML = recs.length
+      ? recs.map((r, i) => `<div class="rec-item">${i === 0 ? "<b>Advice:</b> " : "• "}${esc(r)}</div>`).join("")
+      : "";
+  }
+  const rows = d.rows || [];
+  if ($("wifi-tune-clear")) $("wifi-tune-clear").hidden = rows.length === 0;
+  if ($("wifi-tune-count")) {
+    $("wifi-tune-count").textContent = rows.length ? `${rows.length} run${rows.length === 1 ? "" : "s"}` : "";
+  }
+  const tbl = $("tbl-wifi-tune")?.querySelector("tbody");
+  if (!tbl) return;
+  if (!rows.length) {
+    tbl.innerHTML = '<tr><td colspan="14" class="dim">no Wi-Fi tuner runs yet &mdash; click Run Wi-Fi test</td></tr>';
+    return;
+  }
+  const bestTime = d.best?.time || "";
+  tbl.innerHTML = rows.map((r) => {
+    const isBest = bestTime && r.time === bestTime && r.score === d.best.score;
+    return `<tr class="${isBest ? "wifi-best" : ""}">` +
+      `<td>${esc(r.time)}${isBest ? ' <span class="tag tag-ok">best</span>' : ""}</td>` +
+      `<td>${esc(r.os)}/${esc(r.arch)}</td>` +
+      `<td>${esc(r.band)}</td>` +
+      `<td>${r.channel}</td>` +
+      `<td>${r.width} MHz</td>` +
+      `<td>${r.signal} dBm</td>` +
+      `<td>${Number(r.router_ms).toFixed(1)}</td>` +
+      `<td>${Number(r.jitter_ms).toFixed(1)} ms</td>` +
+      `<td>${Number(r.loss_pct).toFixed(1)}%</td>` +
+      `<td>${Number(r.down_mbps).toFixed(1)} Mbps</td>` +
+      `<td>${Number(r.up_mbps).toFixed(1)} Mbps</td>` +
+      `<td>${r.rpm}</td>` +
+      `<td><b>${Number(r.score).toFixed(1)}</b></td>` +
+      `<td><button type="button" class="filter-x" data-wifi-del="${esc(r.time)}" title="Delete this run">&times;</button></td>` +
+      `</tr>`;
+  }).join("");
+}
+
+$("wifi-tune-run")?.addEventListener("click", async () => {
+  try {
+    await postJSON("/api/wifi-tune/run", {});
+  } catch (e) { console.warn("wifi-tune run", e); }
+  loadWifiTune();
+});
+
+$("wifi-tune-clear")?.addEventListener("click", async () => {
+  if (!confirm("Delete all Wi-Fi tuner history?")) return;
+  try {
+    const d = await postJSON("/api/wifi-tune/delete", { all: true });
+    renderWifiTune(d);
+  } catch (e) { console.warn("wifi-tune clear", e); }
+});
+
+$("tbl-wifi-tune")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-wifi-del]");
+  if (!btn) return;
+  try {
+    const d = await postJSON("/api/wifi-tune/delete", { time: btn.dataset.wifiDel });
+    renderWifiTune(d);
+  } catch (err) { console.warn("wifi-tune delete", err); }
+});
 
 function refreshLiveViews() {
   updatePrivacyCard();

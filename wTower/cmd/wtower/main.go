@@ -8,10 +8,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -220,30 +218,4 @@ func main() {
 		log.Printf("server error: %v", err)
 	}
 	_ = store.Close()
-}
-
-func pyBool(v any) string {
-	if b, ok := v.(bool); ok && b {
-		return "True"
-	}
-	if b, ok := v.(bool); ok && !b {
-		return "False"
-	}
-	return fmt.Sprintf("%v", v)
-}
-
-// openBrowser mirrors webbrowser.open() for the supported platforms.
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	if browser := os.Getenv("BROWSER"); browser != "" {
-		parts := strings.Fields(browser)
-		cmd = exec.Command(parts[0], append(parts[1:], url)...)
-	} else if runtime.GOOS == "windows" {
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	} else if runtime.GOOS == "darwin" {
-		cmd = exec.Command("open", url)
-	} else {
-		cmd = exec.Command("xdg-open", url)
-	}
-	_ = cmd.Start()
 }

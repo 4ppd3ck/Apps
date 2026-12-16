@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 type Rules struct {
@@ -92,6 +93,10 @@ type Notify struct {
 	WebhookURL    string `json:"webhook_url"`
 	WebhookFormat string `json:"webhook_format"`
 	WebhookChatID string `json:"webhook_chat_id"`
+	// MuteUntil is a unix timestamp: until then every notification (pop-up
+	// and webhook alike) is silenced — the "I'm about to cause alerts
+	// myself" snooze. Alerts still record and show on the board. 0 = on.
+	MuteUntil float64 `json:"mute_until"`
 }
 
 // NotifySeverities lists what a user can choose to be told about, most
@@ -157,6 +162,16 @@ func (n *Notify) Notifies(sev string) bool {
 		return slices.Contains(n.Severities, sev)
 	}
 	return sev != SevInfo && SevGE(sev, orDefault(n.MinSeverity, SevMedium))
+}
+
+// MutedAt reports whether notifications are snoozed at unix time now.
+func (n *Notify) MutedAt(now float64) bool {
+	return n != nil && n.MuteUntil > 0 && now < n.MuteUntil
+}
+
+// MutedNow is MutedAt at the current time.
+func (n *Notify) MutedNow() bool {
+	return n.MutedAt(float64(time.Now().UnixNano()) / 1e9)
 }
 
 // PostureMode classifies the current rules into one of three presets:
@@ -442,6 +457,7 @@ func LoadRules(dataDir string) *Rules {
 			Desktop    *bool     `json:"desktop"`
 			Sound      *bool     `json:"sound"`
 			Severities *[]string `json:"severities"`
+			MuteUntil  *float64  `json:"mute_until"`
 		} `json:"notify"`
 	}
 	if json.Unmarshal(raw, &notifyOverlay) == nil {
@@ -450,6 +466,9 @@ func LoadRules(dataDir string) *Rules {
 		}
 		if notifyOverlay.Notify.Sound != nil {
 			r.Notify.Sound = *notifyOverlay.Notify.Sound
+		}
+		if notifyOverlay.Notify.MuteUntil != nil {
+			r.Notify.MuteUntil = *notifyOverlay.Notify.MuteUntil
 		}
 		// the list decides when the file has one; a file that only names
 		// the older threshold gets the list that threshold stood for
