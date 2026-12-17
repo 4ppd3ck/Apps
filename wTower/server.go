@@ -78,7 +78,7 @@ func NewMonitorServer(addr string, handler http.Handler) (*MonitorServer, error)
 	}
 	srv := &MonitorServer{Listener: ln}
 	wrapped := &debugHandler{inner: handler, server: srv}
-	srv.HTTP = &http.Server{Handler: hostGuard(hostOf(addr),
+	srv.HTTP = &http.Server{Handler: hostGuard(Hostname(addr),
 		tokenFence(os.Getenv("APPDECK_TOKEN"), wrapped))}
 	srv.HTTP.ErrorLog = log.New(&filteredWriter{next: os.Stderr},
 		"", log.LstdFlags)

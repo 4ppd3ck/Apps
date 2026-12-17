@@ -9,12 +9,11 @@ findings with provider intelligence from **wGrid** (its loopback-only partner) a
 connection data from **wTower** when that's running. Detection rules, not vibes:
 every alert names the check, the evidence, and what to do.
 
-| | | |
-|---|---|---|
-| ![Alerts](docs/screenshots/alerts.png) | ![Firewall & Policy](docs/screenshots/checks.png) | ![Settings](docs/screenshots/settings.png) |
-| ![Resources](docs/screenshots/resources.png) | ![Ports](docs/screenshots/ports.png) | |
+| | |
+|---|---|
+| ![Alerts](docs/screenshots/alerts.png) | ![The check suite](docs/screenshots/checks.png) |
 
-*(Screenshots: a real catch — the watchdog flagged a binary running from a temp directory,
+*(Screenshot: a real catch — the watchdog flagged a binary running from a temp directory,
 exactly the way malware stages itself.)*
 
 ---

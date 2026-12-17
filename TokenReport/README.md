@@ -8,9 +8,7 @@ Agents like Claude Code write structured session logs. Token Report scans those 
 locally, rebuilds every session, and answers the questions your bill raises: which task,
 which model, which project, which hour — with per-request drill-down and budget deltas.
 
-| | | |
-|---|---|---|
-| ![Token Report](docs/screenshots/dashboard.png) | ![Token mix](docs/screenshots/token-mix.png) | ![Peak hours](docs/screenshots/peak-hours.png) |
+![Token Report](docs/screenshots/dashboard.png)
 
 ---
 

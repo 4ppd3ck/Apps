@@ -8,10 +8,10 @@ login items… Descale finds the scale, shows you exactly what it is, and moves 
 Trash (never straight to deletion). Every session is journalled — after every rule — and
 restorable.
 
-| | | |
-|---|---|---|
-| ![Home](docs/screenshots/home.png) | ![Batch uninstall](docs/screenshots/batch-uninstall.png) | ![Traces](docs/screenshots/traces.png) |
-| ![Startup](docs/screenshots/startup.png) | | |
+| | |
+|---|---|
+| ![Home](docs/screenshots/home.png) | ![Guardrails](docs/screenshots/guardrails.png) |
+| ![Batch uninstall](docs/screenshots/batch-uninstall.png) | |
 
 ---
 

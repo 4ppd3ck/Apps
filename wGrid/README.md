@@ -14,7 +14,7 @@ without a stable public source, and publishes the result as CIDR tables:
 
 | | |
 |---|---|
-| ![IP intel feed](docs/screenshots/intel.png) | ![Installed apps](docs/screenshots/apps.png) |
+| ![IP intel feed](docs/screenshots/intel.png) | |
 
 *(Screenshot: the feed serving its default providers — public network-range
 data only.)*

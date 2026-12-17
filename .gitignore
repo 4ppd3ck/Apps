@@ -24,9 +24,6 @@ node_modules/
 .env
 .env.*
 
-# Tests stay local
-*_test.go
-
 # Local app binaries built into app folders (rebuildable, never ship)
 wGauge/wgauge
 wGauge/wgauge-*

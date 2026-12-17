@@ -8,9 +8,9 @@ top-K biggest files ranked instantly, click-to-zoom navigation, and a deletion s
 can trust — **everything goes to the OS Trash**, never straight to deletion, and root
 paths are guarded.
 
-| | | |
-|---|---|---|
-| ![Sunburst](docs/screenshots/sunburst.png) | ![Treemap](docs/screenshots/treemap.png) | ![Bars](docs/screenshots/bars.png) |
+| | |
+|---|---|
+| ![Sunburst](docs/screenshots/sunburst.png) | ![Treemap](docs/screenshots/treemap.png) |
 
 *(Screenshots: a fictional demo folder tree.)*
 

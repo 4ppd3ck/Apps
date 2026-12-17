@@ -1,28 +1,25 @@
+// Code generated from Appdeck/pkg/hostguard/hostguard.go; DO NOT EDIT.
+// Package hostguard provides loopback hardening for AppDeck app HTTP APIs:
+// DNS-rebinding Host validation, cross-site mutation guards (Sec-Fetch-Site
+// and Origin), and the non-loopback X-AppDeck-Token fence.
+//
+// This is the single canonical shared guard. Standalone apps under Apps/ sync
+// their local copy from this file via Appdeck/tools/sync-hostguard.sh so each
+// app folder remains self-contained and zippable without drift.
 package main
 
-// Loopback hardening for the HTTP API: DNS-rebinding + cross-site POST guard.
-//
-// Binding to 127.0.0.1 alone does not stop a malicious web page:
-//   - DNS rebinding: the page rebinds its domain to 127.0.0.1 so the browser
-//     treats its requests as same-origin (and readable). Those requests carry
-//     Host: <attacker-domain>, so rejecting non-loopback/non-IP Hosts closes it.
-//   - direct cross-site POST: a page can still POST to http://127.0.0.1:port
-//     without reading the reply. Browsers mark such requests Sec-Fetch-Site:
-//     cross-site (or send a foreign/null Origin); non-GET requests carrying
-//     those markers are rejected. Non-browser clients (curl, the peer Go
-//     apps) send neither header and pass untouched. The Origin check is the
-//     stricter of the two: unlike Host it is attacker-chosen, so it must name
-//     loopback (or the bind host / the addressed host:port) — not just any IP.
 import (
+	"crypto/subtle"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
 
-func hostGuard(bindHost string, next http.Handler) http.Handler {
+// Guard wraps next with DNS-rebinding and cross-site mutation protection.
+func Guard(bindHost string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hostAllowed(r.Host, bindHost) {
+		if !HostAllowed(r.Host, bindHost) {
 			reject(w, "rejected: Host header does not name this server (DNS-rebinding guard)\n")
 			return
 		}
@@ -33,7 +30,7 @@ func hostGuard(bindHost string, next http.Handler) http.Handler {
 				return
 			}
 			if org := r.Header.Get("Origin"); org != "" &&
-				(org == "null" || !originAllowed(urlHost(org), r.Host, bindHost)) {
+				(org == "null" || !OriginAllowed(URLHost(org), r.Host, bindHost)) {
 				reject(w, "rejected: cross-origin request to a loopback API (Origin guard)\n")
 				return
 			}
@@ -42,13 +39,40 @@ func hostGuard(bindHost string, next http.Handler) http.Handler {
 	})
 }
 
+// TokenFence enforces the launcher's non-loopback token rule: when token is
+// non-empty, state-changing /api/ requests from non-loopback callers must carry
+// it in X-AppDeck-Token (constant-time compare). Loopback callers are exempt.
+func TokenFence(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token != "" && r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			r.Method != http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") &&
+			!FromLoopback(r) &&
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AppDeck-Token")), []byte(token)) != 1 {
+			http.Error(w, "missing or wrong X-AppDeck-Token", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func reject(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	w.Write([]byte(msg))
+	_, _ = w.Write([]byte(msg))
 }
 
-func urlHost(origin string) string {
+// FromLoopback reports whether r's TCP peer is a loopback IP address.
+func FromLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// URLHost extracts host[:port] from an Origin URL string.
+func URLHost(origin string) string {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return origin
@@ -56,27 +80,25 @@ func urlHost(origin string) string {
 	return u.Host
 }
 
-// hostAllowed names the hosts a request may be addressed to: localhost, a
-// loopback address, the configured bind host, or any IP literal.
-func hostAllowed(hostPort, bindHost string) bool {
+// HostAllowed reports whether hostPort names localhost, a loopback IP,
+// bindHost, or any IP literal (a domain cannot be rebound into an IP literal).
+func HostAllowed(hostPort, bindHost string) bool {
 	if hostPort == "" { // HTTP/1.0 request: no Host to rebind
 		return true
 	}
-	host := hostname(hostPort)
-	return localHost(host, bindHost) ||
-		net.ParseIP(host) != nil // any IP literal; a domain cannot be rebound into one
+	host := Hostname(hostPort)
+	return localHost(host, bindHost) || net.ParseIP(host) != nil
 }
 
-// originAllowed is the Origin test, stricter than hostAllowed: "some IP
-// literal" must not be enough, or a page on http://192.168.1.50 could POST
-// here whenever Sec-Fetch-Site is absent. The page must sit on loopback or
-// the bind host, or on the very host:port it posts to (the app's own UI on
-// a widened bind).
-func originAllowed(originHost, reqHost, bindHost string) bool {
-	return strings.EqualFold(originHost, reqHost) || localHost(hostname(originHost), bindHost)
+// OriginAllowed is stricter than HostAllowed: an arbitrary IP literal must not
+// pass as Origin when Sec-Fetch-Site is absent. The Origin must name loopback,
+// bindHost, or the exact Host the request is addressed to.
+func OriginAllowed(originHost, reqHost, bindHost string) bool {
+	return strings.EqualFold(originHost, reqHost) || localHost(Hostname(originHost), bindHost)
 }
 
-func hostname(hostPort string) string {
+// Hostname extracts the bare host without :port or IPv6 brackets.
+func Hostname(hostPort string) string {
 	host := hostPort
 	if h, _, err := net.SplitHostPort(hostPort); err == nil {
 		host = h
@@ -84,8 +106,6 @@ func hostname(hostPort string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
-// localHost: localhost, a loopback address, or the bind host — on any port,
-// since sibling apps relay from other loopback ports.
 func localHost(host, bindHost string) bool {
 	if host == "" || strings.EqualFold(host, "localhost") ||
 		(bindHost != "" && strings.EqualFold(host, bindHost)) {
@@ -93,4 +113,16 @@ func localHost(host, bindHost string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func hostGuard(bindHost string, next http.Handler) http.Handler {
+	return Guard(bindHost, next)
+}
+
+func hostAllowed(hostPort, bindHost string) bool {
+	return HostAllowed(hostPort, bindHost)
+}
+
+func urlHost(origin string) string {
+	return URLHost(origin)
 }
