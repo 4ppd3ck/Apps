@@ -74,7 +74,7 @@ func TestCleanRemovesTrashHusks(t *testing.T) {
 	root := t.TempDir()
 	s := &server{root: root}
 	rules := `{"version":1,"vars":[],"rules":[{"id":"trash-empty","title":"Empty the Trash",
-		"category":"Trash","os":["darwin"],"safety":"review","action":"delete",
+		"category":"Trash","os":["` + runtime.GOOS + `"],"safety":"review","action":"delete",
 		"paths":["~/.Trash/*"]}]}`
 	writeTestRules(t, root, rules)
 
