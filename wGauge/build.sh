@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 
 OUT=dist
 mkdir -p "$OUT"
-V=$(grep 'const Version' cmd/spacelens/server.go | awk '{print $NF}' | tr -d '"')
+V=$(grep 'const Version' cmd/wgauge/server.go | awk '{print $NF}' | tr -d '"')
 echo "SpaceLens $V → $OUT/"
 
 for platform in \
@@ -19,7 +19,7 @@ for platform in \
   [ "$os" = "windows" ] && bin="$bin.exe"
   echo "  building $bin"
   GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
-    -o "$OUT/$bin" ./cmd/spacelens
+    -o "$OUT/$bin" ./cmd/wgauge
 done
 echo "done:"
 ls -la "$OUT"

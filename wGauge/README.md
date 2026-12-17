@@ -47,7 +47,7 @@ Requires [Go](https://go.dev/dl/):
 
 ```sh
 cd wGauge
-go build -o wgauge ./cmd/spacelens
+go build -o wgauge ./cmd/wgauge
 ./wgauge -port 8767
 # open http://127.0.0.1:8767
 ```
@@ -68,7 +68,7 @@ go build -o wgauge ./cmd/spacelens
 ## How it's built (for the curious / the expert)
 
 ```
-cmd/spacelens/
+cmd/wgauge/
 ├─ main.go      — flags/env/serve
 ├─ scanner.go   — concurrent multi-root tree scan, top-K biggest files
 ├─ server.go    — API (scan, poll, cancel, trash, reveal) + static

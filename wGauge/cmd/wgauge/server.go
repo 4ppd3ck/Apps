@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	ui "spacelens"
+	ui "wgauge"
 )
 
 const Version = "1.2"

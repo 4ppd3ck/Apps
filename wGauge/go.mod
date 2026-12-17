@@ -1,3 +1,3 @@
-module spacelens
+module wgauge
 
 go 1.22

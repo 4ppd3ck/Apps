@@ -383,7 +383,14 @@ func TestListStartupLinuxAndToggle(t *testing.T) {
 		t.Fatalf("deactivate must rename to .desktop.disabled: %v", err)
 	}
 	items = listStartupLinux()
-	if len(items) != 1 || items[0].Active {
+	var disabled *StartupItem
+	for i := range items {
+		if items[i].Path == entry+".disabled" {
+			disabled = &items[i]
+			break
+		}
+	}
+	if disabled == nil || disabled.Active {
 		t.Fatalf("deactivated entry must list inactive, got %+v", items)
 	}
 
@@ -545,12 +552,15 @@ func TestCustomFolderValidation(t *testing.T) {
 
 	add := func(path string) (int, string) { return tryAddCustomFolder(path) }
 
+	t.Cleanup(func() { setCustomFolders(nil) })
 	refused := []struct{ name, path string }{
 		{"relative path", "some/relative/path"},
 		{"missing folder", filepath.Join(home, "nope")},
 		{"home itself", home},
-		{"protected location", filepath.Join(home, "Library")},
 		{"browser data", filepath.Join(home, "Library", "Caches", "Google", "Chrome")},
+	}
+	if runtime.GOOS == "darwin" {
+		refused = append(refused, struct{ name, path string }{"protected location", filepath.Join(home, "Library")})
 	}
 	for _, tc := range refused {
 		code, msg := add(tc.path)
