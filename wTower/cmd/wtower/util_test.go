@@ -27,7 +27,7 @@ func TestPyBool(t *testing.T) {
 func TestBrowserCmd(t *testing.T) {
 	t.Setenv("BROWSER", "firefox -headless")
 	cmd := browserCmd("http://127.0.0.1:8765/")
-	if cmd.Path != "firefox" || len(cmd.Args) != 3 || cmd.Args[1] != "-headless" {
+	if cmd.Args[0] != "firefox" || len(cmd.Args) != 3 || cmd.Args[1] != "-headless" {
 		t.Fatalf("BROWSER override not honored: %+v", cmd.Args)
 	}
 
