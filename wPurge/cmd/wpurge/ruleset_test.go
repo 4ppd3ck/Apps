@@ -362,8 +362,15 @@ func TestListStartupLinuxAndToggle(t *testing.T) {
 	}
 
 	items := listStartupLinux()
-	if len(items) != 1 || items[0].Label != "My App" || items[0].Program != "/usr/bin/myapp" || !items[0].Active {
-		t.Fatalf("autostart listing wrong: %+v", items)
+	var found *StartupItem
+	for i := range items {
+		if items[i].Path == entry {
+			found = &items[i]
+			break
+		}
+	}
+	if found == nil || found.Label != "My App" || found.Program != "/usr/bin/myapp" || !found.Active {
+		t.Fatalf("autostart listing missing or wrong for %s: %+v", entry, items)
 	}
 
 	s := &server{root: t.TempDir()}

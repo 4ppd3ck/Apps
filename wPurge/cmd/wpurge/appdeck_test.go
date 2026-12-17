@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -161,6 +162,9 @@ func TestAppDeckDownFallback(t *testing.T) {
 }
 
 func TestAppDeckBundleIDSniff(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS .app bundle Info.plist sniffing is darwin-only")
+	}
 	home := appDeckFixture(t)
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

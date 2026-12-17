@@ -535,6 +535,7 @@ func resolveVars(db *RulesDB) map[string]string {
 				cmd = exec.CommandContext(ctx, "sh", "-c", v.Exec)
 			}
 			cmd.Env = append(os.Environ(), "LC_ALL=C")
+			cmd.WaitDelay = 200 * time.Millisecond
 			out, err := cmd.Output()
 			cancel()
 			if err == nil {

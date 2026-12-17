@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,23 +14,27 @@ import (
 // paths that must never be deletable.
 func TestCriticalReasonBlocksSharedRoots(t *testing.T) {
 	home := homeDir()
-	lib := filepath.Join(home, "Library")
 	blocked := []string{
 		home,
 		filepath.Dir(home), // /Users, or the fixture's parent
 		"/",
-		lib,
-		filepath.Join(lib, "Application Support"),
-		filepath.Join(lib, "Caches"),
-		filepath.Join(lib, "Containers"),
-		filepath.Join(lib, "HTTPStorages"),
-		filepath.Join(lib, "WebKit"),
-		filepath.Join(lib, "Application Scripts"),
-		filepath.Join(lib, "Logs"),
-		filepath.Join(lib, "Preferences"),
 		trashDirPath(),
-		// case-insensitive volumes: a different spelling is the same dir
-		strings.ToUpper(filepath.Join(lib, "Application Support")),
+	}
+	if runtime.GOOS == "darwin" {
+		lib := filepath.Join(home, "Library")
+		blocked = append(blocked,
+			lib,
+			filepath.Join(lib, "Application Support"),
+			filepath.Join(lib, "Caches"),
+			filepath.Join(lib, "Containers"),
+			filepath.Join(lib, "HTTPStorages"),
+			filepath.Join(lib, "WebKit"),
+			filepath.Join(lib, "Application Scripts"),
+			filepath.Join(lib, "Logs"),
+			filepath.Join(lib, "Preferences"),
+			// case-insensitive volumes: a different spelling is the same dir
+			strings.ToUpper(filepath.Join(lib, "Application Support")),
+		)
 	}
 	for _, p := range blocked {
 		if reason := criticalReason(p); reason == "" {
@@ -144,6 +149,9 @@ func TestAddDirOrphansSkipsSystemChildren(t *testing.T) {
 // A rule may not clean a protected root either — collect is the single
 // source of truth for both the report and the clean plan.
 func TestCollectSkipsProtectedRoots(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("~/Library protection rule is darwin-only")
+	}
 	home := t.TempDir()
 	t.Setenv("WPURGE_HOME", home)
 	root := filepath.Join(home, "Library", "Application Support")
@@ -213,6 +221,9 @@ func TestGuardrailSettingDefaultsAndPersists(t *testing.T) {
 
 // Expert mode lifts the protection table but never the structural floor.
 func TestExpertModeLiftsTableButNotStructuralFloor(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("~/Library protection rule is darwin-only")
+	}
 	home := t.TempDir()
 	t.Setenv("WPURGE_HOME", home)
 	resetGuardrailCache()

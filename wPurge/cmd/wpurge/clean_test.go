@@ -192,6 +192,9 @@ func TestCleanTrashesReadOnlyRootAsSingleRestorableItem(t *testing.T) {
 // Husk pruning must never take a protected location, even when a rule
 // matched it directly and its tree is empty.
 func TestCleanNeverPrunesProtectedRoot(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("~/Library protection rule is darwin-only")
+	}
 	home := t.TempDir()
 	t.Setenv("WPURGE_HOME", home)
 	root := t.TempDir()
