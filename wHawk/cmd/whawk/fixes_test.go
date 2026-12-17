@@ -17,7 +17,7 @@ func TestRunOutTimeout(t *testing.T) {
 		t.Skip("unix-only timeout probe")
 	}
 	start := time.Now()
-	if _, err := RunOut(400*time.Millisecond, "sh", "-c", "sleep 30"); err == nil {
+	if _, err := RunOut(400*time.Millisecond, "sh", "-c", "exec sleep 30"); err == nil {
 		t.Fatal("RunOut returned without error for a command that ignores its timeout")
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {

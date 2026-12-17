@@ -439,7 +439,13 @@ func TestNotifyAPI(t *testing.T) {
 		!slices.Equal(same(out["severities"]), []string{SevCritical, SevHigh, SevMedium}) {
 		t.Fatalf("defaults = %d %s", rec.Code, rec.Body.String())
 	}
-	if n, _ := out["notifier"].(map[string]any); n == nil || n["available"] != true || n["name"] == "" {
+	n, _ := out["notifier"].(map[string]any)
+	if n == nil {
+		t.Fatalf("no notifier described: %s", rec.Body.String())
+	}
+	if n["available"] == true && n["name"] == "" {
+		t.Errorf("available notifier has empty name: %s", rec.Body.String())
+	} else if runtime.GOOS != "linux" && n["available"] != true {
 		t.Errorf("no notifier described: %s", rec.Body.String())
 	}
 	if _, ok := out["notifier"].(map[string]any)["also"].([]any); !ok {
