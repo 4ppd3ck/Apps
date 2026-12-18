@@ -2,9 +2,9 @@
 
 // macOS network collector.
 //
-//   - `lsof -i -F` -> per-connection table (pid, process, uid, local/remote,
-//     state)
-//   - `nettop`     -> per-process TCP bytes in/out (rates)
+//   - `lsof -i -F` -> per-connection table for user-owned processes
+//   - `nettop -L`  -> system-wide sockets (including root/system daemons like
+//     nsurlsessiond/softwareupdated), per-socket bytes, and per-process rates
 //   - `netstat -ibn` -> per-interface totals (rates)
 //
 // Emits a `connection` event when a (process, remote endpoint) pair is first
@@ -15,7 +15,7 @@ package collectors
 
 import (
 	"fmt"
-	"regexp"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,18 +23,22 @@ import (
 	"wtower"
 )
 
-var reNettopLine = regexp.MustCompile(`^\S+\s+(\S+?)\.(\d+)\s+`)
-var reNumbers = regexp.MustCompile(`\d+`)
-
-// NetworkMacOS collects connections (lsof) + per-process traffic (nettop).
+// NetworkMacOS collects connections (lsof + nettop for system daemons) +
+// per-process traffic (nettop).
 type NetworkMacOS struct {
 	*BaseCollector
 	seen           map[seenKeyDarwin]bool
 	prevBytes      map[string][2]int64
 	prevIface      map[string][2]int64
 	prevLocalIface map[string][2]int64 // lo* counters, the local chart series
+	pidMeta        map[int]pidInfo
 	byteTicks      int
 	byteWarmup     int // run the first two samples immediately (t=0s, t=3s) so scoped rates appear right away
+}
+
+type pidInfo struct {
+	user string
+	app  string
 }
 
 type seenKeyDarwin struct {
@@ -62,7 +66,8 @@ func NewNetworkMacOS(ctx *wtower.Ctx) *NetworkMacOS {
 	b := NewBase(ctx, "network-macos", "Connections (lsof) + per-process traffic (nettop)",
 		"network")
 	c := &NetworkMacOS{BaseCollector: b, seen: map[seenKeyDarwin]bool{},
-		prevBytes: map[string][2]int64{}, prevIface: map[string][2]int64{}}
+		prevBytes: map[string][2]int64{}, prevIface: map[string][2]int64{},
+		pidMeta: map[int]pidInfo{}}
 	b.setRun(c.run)
 	return c
 }
@@ -86,22 +91,26 @@ func (c *NetworkMacOS) run() {
 					c.SetStatus("degraded", panicString(r))
 				}
 			}()
-			conns := c.lsofConns()
+			nt := sampleNettop()
+			if len(nt.connBytes) > 0 {
+				c.Ctx.Net.UpdateConnBytes(nt.connBytes)
+			}
+			conns := c.mergeConns(c.lsofConns(), nt.conns)
 			c.Ctx.Net.UpdateConnections(c.connRows(conns))
 			c.emitNewConns(conns, interval)
-			rates, ifaces, tin, tout, lin, lout := c.traffic(t0)
+			rates, ifaces, tin, tout, lin, lout := c.traffic(t0, nt.appBytes)
 			c.Ctx.Net.UpdateTraffic(rates, ifaces, tin, tout, lin, lout)
-			// per-connection byte counters refresh on a slower cadence (~15s) to
-			// keep the extra nettop run cheap, except for the first two polls so
-			// scoped app rates populate within ~3s of startup
+			// per-app scoped totals refresh on a slower cadence (~15s), except
+			// for the first two polls so scoped app rates populate within ~3s
 			c.byteTicks++
 			if c.byteWarmup < 2 || c.byteTicks >= 5 {
 				if c.byteWarmup < 2 {
 					c.byteWarmup++
 				}
 				c.byteTicks = 0
-				c.Ctx.Net.UpdateConnBytes(nettopConnBytes())
-				c.Ctx.Net.UpdateAppBytes(nettopProcessBytes())
+				if len(nt.appBytes) > 0 {
+					c.Ctx.Net.UpdateAppBytes(nt.appBytes)
+				}
 			}
 		}()
 		c.Sleep(interval)
@@ -259,26 +268,10 @@ func (c *NetworkMacOS) emitNewConns(conns []darwinConn, interval float64) {
 
 // -- traffic --------------------------------------------------------------
 
-func (c *NetworkMacOS) traffic(t0 float64) (map[string]wtower.Rate, map[string]wtower.Rate, float64, float64, float64, float64) {
+func (c *NetworkMacOS) traffic(t0 float64, perApp map[string][2]int64) (map[string]wtower.Rate, map[string]wtower.Rate, float64, float64, float64, float64) {
 	rates := map[string]wtower.Rate{}
-	_, out, _ := wtower.Run([]string{"/usr/bin/nettop", "-P", "-x", "-l", "1",
-		"-m", "tcp"}, 10*time.Second)
-	perApp := map[string][2]int64{}
-	lines := strings.Split(out, "\n")
-	for _, line := range lines[1:] {
-		m := reNettopLine.FindStringSubmatchIndex(line)
-		if m == nil {
-			continue
-		}
-		app := line[m[2]:m[3]]
-		nums := reNumbers.FindAllString(line[m[1]:], -1)
-		if len(nums) < 2 {
-			continue
-		}
-		bin, _ := strconv.ParseInt(nums[0], 10, 64)
-		bout, _ := strconv.ParseInt(nums[1], 10, 64)
-		prevApp := perApp[app]
-		perApp[app] = [2]int64{prevApp[0] + bin, prevApp[1] + bout}
+	if perApp == nil {
+		perApp = map[string][2]int64{}
 	}
 
 	first := len(c.prevBytes) == 0
@@ -416,72 +409,220 @@ func maxInt(a, b int) int {
 	return b
 }
 
-// -- per-connection bytes -------------------------------------------------
+// -- nettop (system-wide sockets + per-process/per-socket bytes) -----------
 
-// nettop per-socket line:
-//
-//	"<ts> tcp4 192.168.1.2:51653<->39.97.141.140:443 en0 Established <in> <out> ..."
-//
-// (the process aggregate lines carry "name.pid" and never match this).
-var reNettopSock = regexp.MustCompile(
-	`^\S+\s+(tcp[46]|udp[46])\s+(\S+)<->(\S+)\s+\S+\s+\S+\s+(\d+)\s+(\d+)\s`)
-
-// nettopConnBytes samples per-connection cumulative byte counters from
-// nettop's per-socket output (TCP only; best-effort — sockets nettop can't
-// attribute simply stay absent and render as "—" in the dashboard).
-func nettopConnBytes() map[string][2]int64 {
-	_, out, _ := wtower.Run([]string{"/usr/bin/nettop", "-x", "-l", "1",
-		"-m", "tcp"}, 10*time.Second)
-	counters := map[string][2]int64{}
-	for _, line := range strings.Split(out, "\n") {
-		m := reNettopSock.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		proto := m[1]
-		local := nettopSockEndpoint(m[2], strings.HasSuffix(proto, "6"))
-		remote := nettopSockEndpoint(m[3], strings.HasSuffix(proto, "6"))
-		if local == "" || remote == "" {
-			continue
-		}
-		bin, err1 := strconv.ParseInt(m[4], 10, 64)
-		bout, err2 := strconv.ParseInt(m[5], 10, 64)
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		counters[wtower.ConnBytesKey(proto, local, remote)] = [2]int64{bin, bout}
-	}
-	return counters
+type nettopSample struct {
+	conns     []darwinConn
+	connBytes map[string][2]int64
+	appBytes  map[string][2]int64
 }
 
-// nettopProcessBytes samples per-process cumulative byte totals with
-// nettop's aggregate view. Without -m it covers TCP and UDP together, so
-// unlike the per-socket counters this captures QUIC/UDP traffic (which has
-// no observable remote endpoint). Returns "process name" -> {in, out};
-// multiple PIDs sharing one name are summed.
-func nettopProcessBytes() map[string][2]int64 {
-	_, out, _ := wtower.Run([]string{"/usr/bin/nettop", "-P", "-x", "-l", "1"},
+// sampleNettop runs `nettop -n -x -L 1` (CSV mode, numeric addresses) once
+// and extracts per-process totals, per-socket byte counters, and sockets
+// (including root/system daemons like nsurlsessiond and softwareupdated that
+// unprivileged lsof cannot see).
+func sampleNettop() nettopSample {
+	_, out, _ := wtower.Run([]string{"/usr/bin/nettop", "-n", "-x", "-L", "1"},
 		10*time.Second)
-	totals := map[string][2]int64{}
-	for _, line := range strings.Split(out, "\n") {
-		m := reNettopLine.FindStringSubmatchIndex(line)
-		if m == nil {
-			continue
-		}
-		app := line[m[2]:m[3]]
-		nums := reNumbers.FindAllString(line[m[1]:], -1)
-		if app == "" || len(nums) < 2 {
-			continue
-		}
-		bin, err1 := strconv.ParseInt(nums[0], 10, 64)
-		bout, err2 := strconv.ParseInt(nums[1], 10, 64)
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		prev := totals[app]
-		totals[app] = [2]int64{prev[0] + bin, prev[1] + bout}
+	return parseNettopCSV(out)
+}
+
+func parseNettopCSV(out string) nettopSample {
+	sample := nettopSample{
+		connBytes: map[string][2]int64{},
+		appBytes:  map[string][2]int64{},
 	}
-	return totals
+	var curApp string
+	var curPID any
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.HasPrefix(line, "time,") {
+			continue
+		}
+		cols := strings.SplitN(line, ",", 7)
+		if len(cols) < 6 {
+			continue
+		}
+		col1 := cols[1]
+		if isNettopSocketField(col1) {
+			if curPID == nil {
+				continue
+			}
+			sp := strings.IndexByte(col1, ' ')
+			if sp <= 0 {
+				continue
+			}
+			protoRaw := strings.ToLower(col1[:sp])
+			endpoints := col1[sp+1:]
+			sep := strings.Index(endpoints, "<->")
+			if sep < 0 {
+				continue
+			}
+			localRaw, remoteRaw := endpoints[:sep], endpoints[sep+3:]
+			ipv6 := strings.HasSuffix(protoRaw, "6")
+			proto := protoRaw[:3]
+
+			localIP, localPort := parseNettopEndpoint(localRaw, ipv6)
+			remoteIP, remotePort := parseNettopEndpoint(remoteRaw, ipv6)
+			if remotePort == nil && remoteIP == "*" {
+				remoteIP = ""
+			}
+			state := strings.TrimSpace(cols[3])
+			if proto == "udp" && state == "" {
+				state = "BOUND"
+			}
+			if localPort != nil {
+				sample.conns = append(sample.conns, darwinConn{
+					pid: curPID, app: curApp,
+					proto: proto, state: state,
+					localIP: localIP, localPort: localPort,
+					remoteIP: remoteIP, remotePort: remotePort,
+				})
+			}
+
+			localKey := nettopSockEndpoint(localRaw, ipv6)
+			remoteKey := nettopSockEndpoint(remoteRaw, ipv6)
+			if localKey != "" && remoteKey != "" && cols[4] != "" && cols[5] != "" {
+				bin, err1 := strconv.ParseInt(cols[4], 10, 64)
+				bout, err2 := strconv.ParseInt(cols[5], 10, 64)
+				if err1 == nil && err2 == nil {
+					sample.connBytes[wtower.ConnBytesKey(protoRaw, localKey, remoteKey)] = [2]int64{bin, bout}
+				}
+			}
+			continue
+		}
+
+		dot := strings.LastIndexByte(col1, '.')
+		if dot <= 0 {
+			curApp, curPID = "", nil
+			continue
+		}
+		pid, err := strconv.Atoi(col1[dot+1:])
+		if err != nil {
+			curApp, curPID = "", nil
+			continue
+		}
+		curApp = col1[:dot]
+		curPID = pid
+		if cols[4] != "" && cols[5] != "" {
+			bin, err1 := strconv.ParseInt(cols[4], 10, 64)
+			bout, err2 := strconv.ParseInt(cols[5], 10, 64)
+			if err1 == nil && err2 == nil {
+				prev := sample.appBytes[curApp]
+				sample.appBytes[curApp] = [2]int64{prev[0] + bin, prev[1] + bout}
+			}
+		}
+	}
+	return sample
+}
+
+func isNettopSocketField(s string) bool {
+	return strings.HasPrefix(s, "tcp4 ") ||
+		strings.HasPrefix(s, "tcp6 ") ||
+		strings.HasPrefix(s, "udp4 ") ||
+		strings.HasPrefix(s, "udp6 ")
+}
+
+func parseNettopEndpoint(addr string, ipv6 bool) (string, any) {
+	if addr == "" || addr == "*:*" || addr == "*.*" {
+		return "*", nil
+	}
+	sep := ":"
+	if ipv6 {
+		sep = "."
+	}
+	idx := strings.LastIndex(addr, sep)
+	if idx < 0 {
+		return addr, nil
+	}
+	ip := addr[:idx]
+	if ip == "" {
+		ip = "*"
+	}
+	return ip, intOrNilSS(addr[idx+1:])
+}
+
+// mergeConns combines lsof's user-owned sockets (which carry full process names
+// and usernames) with nettop sockets for system/root PIDs that lsof cannot see.
+func (c *NetworkMacOS) mergeConns(lsofConns, nettopConns []darwinConn) []darwinConn {
+	lsofPIDs := make(map[int]bool, len(lsofConns))
+	for _, conn := range lsofConns {
+		if pid, ok := conn.pid.(int); ok {
+			lsofPIDs[pid] = true
+		}
+	}
+	var missingPIDs []int
+	seenMissing := map[int]bool{}
+	var extra []darwinConn
+	for _, conn := range nettopConns {
+		pid, ok := conn.pid.(int)
+		if !ok || lsofPIDs[pid] {
+			continue
+		}
+		extra = append(extra, conn)
+		if _, cached := c.pidMeta[pid]; !cached && !seenMissing[pid] {
+			seenMissing[pid] = true
+			missingPIDs = append(missingPIDs, pid)
+		}
+	}
+	if len(missingPIDs) > 0 {
+		c.lookupPIDMeta(missingPIDs)
+	}
+	merged := make([]darwinConn, 0, len(lsofConns)+len(extra))
+	merged = append(merged, lsofConns...)
+	for _, conn := range extra {
+		if pid, ok := conn.pid.(int); ok {
+			if meta, found := c.pidMeta[pid]; found {
+				if meta.user != "" {
+					conn.user = meta.user
+				}
+				if meta.app != "" {
+					conn.app = meta.app
+				}
+			}
+		}
+		merged = append(merged, conn)
+	}
+	return merged
+}
+
+func (c *NetworkMacOS) lookupPIDMeta(pids []int) {
+	if len(c.pidMeta) > 2048 {
+		c.pidMeta = map[int]pidInfo{}
+	}
+	parts := make([]string, len(pids))
+	for i, p := range pids {
+		parts[i] = strconv.Itoa(p)
+		c.pidMeta[p] = pidInfo{} // negative-cache exited/kernel PIDs
+	}
+	_, out, _ := wtower.Run([]string{"ps", "-p", strings.Join(parts, ","),
+		"-o", "pid=,user=,comm="}, 5*time.Second)
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		sp1 := strings.IndexAny(line, " \t")
+		if sp1 <= 0 {
+			continue
+		}
+		pid, err := strconv.Atoi(line[:sp1])
+		if err != nil {
+			continue
+		}
+		rest := strings.TrimSpace(line[sp1+1:])
+		sp2 := strings.IndexAny(rest, " \t")
+		if sp2 <= 0 {
+			continue
+		}
+		user := rest[:sp2]
+		comm := strings.TrimSpace(rest[sp2+1:])
+		app := ""
+		if comm != "" {
+			app = filepath.Base(comm)
+		}
+		c.pidMeta[pid] = pidInfo{user: user, app: app}
+	}
 }
 
 // nettopSockEndpoint normalises a nettop socket endpoint to "ip:port".
