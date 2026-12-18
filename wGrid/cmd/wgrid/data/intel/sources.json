@@ -1,12 +1,4 @@
 {
   "replace": false,
-  "sources": [
-    {
-      "name": "Block ads (IP)",
-      "type": "git",
-      "url": "https://github.com/firehol/blocklist-ipsets",
-      "path": "firehol_level1.netset",
-      "format": "text"
-    }
-  ]
+  "sources": []
 }

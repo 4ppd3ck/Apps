@@ -79,12 +79,13 @@ func run(args []string) error {
 	MigrateFeedState(dataDir)
 	SeedIntelSources(dataDir)
 
+	wired := NewWired(launcherURL(), os.Getenv("WPURGE_URL"))
 	srv := &server{
 		root:    root,
 		dataDir: dataDir,
 		feed:    NewIntelFeed(dataDir, feedRefresh),
-		wired:   NewWired(launcherURL(), os.Getenv("WPURGE_URL")),
-		purge:   newWPurgeClient(os.Getenv("WPURGE_URL")),
+		wired:   wired,
+		purge:   newWPurgeClient(os.Getenv("WPURGE_URL"), func() string { return wired.PeerURL("wpurge") }),
 	}
 	srv.feed.Load() // sources + cache; kicks a background refresh when stale
 

@@ -28,9 +28,10 @@ type intelProvider struct {
 }
 
 type Intel struct {
-	baseURL string
-	hc      *http.Client
-	mu      sync.Mutex
+	baseURL  string
+	discover func() string
+	hc       *http.Client
+	mu       sync.Mutex
 
 	up      bool
 	lastErr string
@@ -52,6 +53,14 @@ func NewIntel(baseURL string) *Intel {
 	}
 }
 
+// SetDiscover registers a dynamic launcher lookup used when wGrid is offline
+// so wHawk recovers automatically if wGrid starts later or moves ports.
+func (it *Intel) SetDiscover(fn func() string) {
+	it.mu.Lock()
+	it.discover = fn
+	it.mu.Unlock()
+}
+
 // RetryIfDown re-polls after a failed attempt once minGap seconds passed —
 // wGrid may simply be starting up (wHawk's first poll can race its
 // bind). Once up, slow-tick polls keep the tables fresh.
@@ -61,7 +70,15 @@ func (it *Intel) RetryIfDown(minGap float64) {
 		it.mu.Unlock()
 		return
 	}
+	discover := it.discover
 	it.mu.Unlock()
+	if discover != nil {
+		if u := strings.TrimRight(discover(), "/"); u != "" {
+			it.mu.Lock()
+			it.baseURL = u
+			it.mu.Unlock()
+		}
+	}
 	it.Poll()
 }
 
@@ -70,9 +87,10 @@ func (it *Intel) RetryIfDown(minGap float64) {
 func (it *Intel) Poll() {
 	it.mu.Lock()
 	it.lastTry = NowF()
+	baseURL := it.baseURL
 	it.mu.Unlock()
 
-	resp, err := it.hc.Get(it.baseURL + "/api/networks")
+	resp, err := it.hc.Get(baseURL + "/api/networks")
 	if err != nil {
 		it.mu.Lock()
 		it.up = false
@@ -212,8 +230,11 @@ func (it *Intel) Snapshot() (up bool, lastErr string, updated float64, providers
 
 func (it *Intel) Summary() map[string]any {
 	up, lastErr, updated, providers, networks := it.Snapshot()
+	it.mu.Lock()
+	baseURL := it.baseURL
+	it.mu.Unlock()
 	return map[string]any{
-		"url":        it.baseURL,
+		"url":        baseURL,
 		"up":         up,
 		"last_error": lastErr,
 		"updated_at": updated,

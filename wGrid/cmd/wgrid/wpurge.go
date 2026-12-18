@@ -28,21 +28,30 @@ type wPurgeApp struct {
 }
 
 type wPurgeClient struct {
-	base string
-	hc   *http.Client
+	base     string
+	pinned   bool
+	discover func() string
+	hc       *http.Client
 
 	mu   sync.Mutex
 	apps []wPurgeApp
 	at   float64
 }
 
-func newWPurgeClient(base string) *wPurgeClient {
-	if strings.TrimSpace(base) == "" {
+func newWPurgeClient(base string, discover ...func() string) *wPurgeClient {
+	pinned := strings.TrimSpace(base) != ""
+	if !pinned {
 		base = wpurgeDefaultURL
 	}
+	var fn func() string
+	if len(discover) > 0 {
+		fn = discover[0]
+	}
 	return &wPurgeClient{
-		base: strings.TrimRight(base, "/"),
-		hc:   &http.Client{Timeout: 5 * time.Second},
+		base:     strings.TrimRight(base, "/"),
+		pinned:   pinned,
+		discover: fn,
+		hc:       &http.Client{Timeout: 6 * time.Second},
 	}
 }
 
@@ -55,9 +64,15 @@ func (d *wPurgeClient) Apps(force bool) ([]wPurgeApp, error) {
 		return d.apps, nil
 	}
 	d.apps = nil
-	resp, err := d.hc.Get(d.base + "/api/apps")
+	base := d.base
+	if !d.pinned && d.discover != nil {
+		if u := strings.TrimRight(d.discover(), "/"); u != "" {
+			base = u
+		}
+	}
+	resp, err := d.hc.Get(base + "/api/apps")
 	if err != nil {
-		return nil, fmt.Errorf("wpurge at %s: %w", d.base, err)
+		return nil, fmt.Errorf("wpurge at %s: %w", base, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

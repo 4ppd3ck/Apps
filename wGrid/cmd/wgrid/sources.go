@@ -24,6 +24,16 @@ import (
 
 const maxSources = 64
 
+// retiredSeed is the git-backed source earlier builds wrote into every new
+// feed's sources.json ("Block ads (IP)", a shallow git clone). It fails
+// wherever git is not installed — a GUI-launched wGrid has no git on PATH
+// on Windows — so it is no longer seeded, and loadSources drops it from
+// the managed files that already carry it. A source re-added by hand in
+// the dashboard is written in the same shape and is dropped too: add it
+// under another name to keep it.
+var retiredSeed = Source{Name: "Block ads (IP)", Type: "git",
+	URL: "https://github.com/firehol/blocklist-ipsets", Path: "firehol_level1.netset", Format: "text"}
+
 type sourcesFile struct {
 	Replace bool     `json:"replace"`
 	Sources []Source `json:"sources"`
@@ -43,6 +53,15 @@ func (it *IntelFeed) loadSources() {
 		return
 	}
 	list := dedupeSources(obj.Sources)
+	if !obj.Replace { // the retired git seed is filtered out of managed files
+		kept := make([]Source, 0, len(list))
+		for _, s := range list {
+			if !sameSource(s, retiredSeed) {
+				kept = append(kept, s)
+			}
+		}
+		list = kept
+	}
 	if obj.Replace {
 		it.mu.Lock()
 		it.sources = list

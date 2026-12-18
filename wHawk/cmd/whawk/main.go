@@ -73,14 +73,19 @@ func main() {
 	} else if v := os.Getenv("WTOWER_URL"); v != "" {
 		rules.MonitorURL = v
 	}
+	intelPinned := false
 	if *wgridFl != "" {
 		rules.IntelURL = *wgridFl
+		intelPinned = true
 	} else if v := os.Getenv("WGRID_URL"); v != "" {
 		rules.IntelURL = v
-	} else if u := discoverPeerURL(launcherURL(), "wgrid"); u != "" {
-		// the wGrid app is port 0 (launcher auto-assigns): the registry is
-		// the only static-free way to find it
-		rules.IntelURL = u
+		intelPinned = true
+	} else if !rules.intelURLCustom {
+		if u := discoverPeerURL(launcherURL(), "wgrid"); u != "" {
+			// the wGrid app is port 0 (launcher auto-assigns): the registry is
+			// the only static-free way to find it
+			rules.IntelURL = u
+		}
 	}
 	warnPortConflicts(rules)
 
@@ -107,6 +112,9 @@ func main() {
 	}
 	monitor := NewMonitor(rules.MonitorURL)
 	intel := NewIntel(rules.IntelURL)
+	if !intelPinned && !rules.intelURLCustom {
+		intel.SetDiscover(func() string { return discoverPeerURL(launcherURL(), "wgrid") })
+	}
 	exclusions := LoadExclusions(dataDir)
 	engine := NewEngine(rules, store, monitor, intel, exclusions, hub)
 

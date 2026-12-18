@@ -197,7 +197,9 @@ multiFilters["app-live-conns"] = createMultiFilter("app-live-conns", {
   allLabel: "All apps", live: true, onChange: renderLiveConnections });
 $("scope-live-conns").addEventListener("change", renderLiveConnections);
 $("protocol-live-conns").addEventListener("change", renderLiveConnections);
-$("filter-blocks").addEventListener("input", renderBlocks);
+// the *Blocks / DNS / power renderers live in later scripts (lan_blocks.js,
+// traffic.js, dns_heatmaps.js): reference them lazily, never by value here
+$("filter-blocks").addEventListener("input", () => renderBlocks());
 $("clear-blocks-filters").addEventListener("click", () => {
   $("filter-blocks").value = "";
   renderBlocks();
@@ -211,7 +213,7 @@ $("clear-dns-filters").addEventListener("click", () => {
   renderDNSRules(state.dnsRules || []);
   renderDNSLists(state.dnsLists || []);
 });
-$("filter-power").addEventListener("input", renderPowerTable);
+$("filter-power").addEventListener("input", () => renderPowerTable());
 multiFilters["geo-live-conns"] = createMultiFilter("geo-live-conns", {
   allLabel: "All countries", live: true,
   onChange: () => { refreshLiveCityOptions(); renderLiveConnections(); } });
@@ -262,9 +264,9 @@ clickSort("tbl-live-conns", state.sortLive, renderLiveConnections,
    "duration", "bytes_in", "bytes_out", "state"]);
 clickSort("tbl-connection-summary", state.sortConnSummary,
   renderConnectionSummary, ["proto", "state", "count"]);
-clickSort("tbl-blocks", state.sortBlocks, loadBlocks,
+clickSort("tbl-blocks", state.sortBlocks, () => loadBlocks(),
   ["ts", "type", "target", "status", "detail"]);
-clickSort("tbl-dns-rules", state.sortDnsRules, loadDNS,
+clickSort("tbl-dns-rules", state.sortDnsRules, () => loadDNS(),
   ["ts", "action", "type", "value", "domains", "detail"]);
 clickSortDelegated("connections-list", state.sortHistory,
   renderConnectionHistory,

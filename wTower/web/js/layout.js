@@ -38,10 +38,10 @@ function renderTableVisibilityMenu() {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Could not save table visibility");
-        $("visibility-msg").textContent = "";
+        if ($("visibility-msg")) $("visibility-msg").textContent = "";
       } catch (error) {
         console.warn("table visibility", error);
-        $("visibility-msg").textContent = `Could not save visibility: ${error.message}`;
+        if ($("visibility-msg")) $("visibility-msg").textContent = `Could not save visibility: ${error.message}`;
         state.tableVisibility = previous;
         for (const checkbox of holder.querySelectorAll("input[data-panel]")) {
           checkbox.checked = state.tableVisibility[checkbox.dataset.panel] !== false;
@@ -220,10 +220,10 @@ async function saveDashboardLayout() {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not save dashboard layout");
-    $("visibility-msg").textContent = "";
+    if ($("visibility-msg")) $("visibility-msg").textContent = "";
   } catch (error) {
     console.warn("dashboard layout", error);
-    $("visibility-msg").textContent = `Could not save dashboard layout: ${error.message}`;
+    if ($("visibility-msg")) $("visibility-msg").textContent = `Could not save dashboard layout: ${error.message}`;
   }
 }
 
@@ -420,7 +420,7 @@ async function loadDashboardLayout() {
     }
   } catch (error) {
     console.warn("dashboard layout", error);
-    $("visibility-msg").textContent = `Could not load dashboard layout: ${error.message}`;
+    if ($("visibility-msg")) $("visibility-msg").textContent = `Could not load dashboard layout: ${error.message}`;
   }
 }
 

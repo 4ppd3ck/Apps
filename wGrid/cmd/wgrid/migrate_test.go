@@ -83,6 +83,34 @@ func TestMigrateFeedStateSkipsEmptyAndSelf(t *testing.T) {
 	}
 }
 
+// A managed sources.json that an earlier build seeded with the git-backed
+// source loads without it; other sources in the same file stay.
+func TestRetiredGitSeedIsNotLoaded(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"replace":false,"sources":[{"name":"Block ads (IP)","type":"git",` +
+		`"url":"https://github.com/firehol/blocklist-ipsets","path":"firehol_level1.netset","format":"text"},` +
+		`{"name":"Mine","url":"https://example.com/mine","format":"text"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "sources.json"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it := NewIntelFeed(dir, 0)
+	it.loadSources()
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	var names []string
+	for _, s := range it.sources {
+		names = append(names, s.Name)
+	}
+	for _, n := range names {
+		if n == retiredSeed.Name {
+			t.Errorf("retired git seed loaded: %v", names)
+		}
+	}
+	if len(names) != len(DefaultSources())+1 || names[len(names)-1] != "Mine" {
+		t.Errorf("sources %v, want the defaults plus Mine", names)
+	}
+}
+
 func TestSeedIntelSources(t *testing.T) {
 	dir := t.TempDir()
 	SeedIntelSources(dir)
@@ -91,8 +119,8 @@ func TestSeedIntelSources(t *testing.T) {
 		t.Fatalf("seed not written: %q (%v)", raw, err)
 	}
 	// the seed ships in either shape: a legacy array or the object form
-	// {"replace":bool,"sources":[…]} (the launcher copy carries the FireHOL
-	// git source; the repo seed may be an empty array — both are valid)
+	// {"replace":bool,"sources":[…]} (the seed lists no sources of its own —
+	// an empty object form and an empty array are both valid)
 	var arr []Source
 	var obj sourcesFile
 	if json.Unmarshal(raw, &arr) != nil && json.Unmarshal(raw, &obj) != nil {

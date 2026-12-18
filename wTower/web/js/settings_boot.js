@@ -572,3 +572,6 @@ loadLANDevices();
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !state.paused) refreshLiveViews();
 });
+// the Wi-Fi tuning poller is defined here, so it is booted here (report.js used
+// to start it while this file had not loaded yet)
+loadWifiTune();

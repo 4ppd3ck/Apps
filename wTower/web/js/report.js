@@ -970,7 +970,7 @@ loadDNS();
 loadAllHeatmaps();
 loadEnergy();
 loadVisits();
-loadWifiTune();
+// loadWifiTune is defined in settings_boot.js (a later script) and started there
 loadUIPrefs();
 loadRetention();
 loadViewPref();

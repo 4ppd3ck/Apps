@@ -610,8 +610,3 @@ $("purge-btn").addEventListener("click", async () => {
     $("purge-msg").textContent = `error: ${e}`;
   }
 });
-
-/* ------------------------------------------------------------- blocking -- */
-
-/* "Expires" cell for the firewall/DNS rule tables: an em-dash for permanent
-   rules, a ticking countdown for temporary ones (tickExpiryCells rewrites

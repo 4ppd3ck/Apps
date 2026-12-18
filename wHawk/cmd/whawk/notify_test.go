@@ -580,6 +580,129 @@ func TestPostureKeepsAChosenSeverityList(t *testing.T) {
 	}
 }
 
+// Notifications must never fire when pop-ups are off, when no severity is
+// ticked (empty Severities slice), or while muted — while alerts still record.
+func TestNotifyGateRespectsDesktopSeveritiesAndMute(t *testing.T) {
+	future := float64(time.Now().Add(30*time.Minute).UnixNano()) / 1e9
+	past := float64(time.Now().Add(-5*time.Minute).UnixNano()) / 1e9
+
+	cases := []struct {
+		name string
+		n    *Notify
+		sev  string
+		want bool
+	}{
+		{"nil notify", nil, SevHigh, false},
+		{"desktop off", &Notify{Desktop: false, Severities: []string{SevHigh}}, SevHigh, false},
+		{"empty severities means none", &Notify{Desktop: true, Severities: []string{}}, SevCritical, false},
+		{"unselected severity", &Notify{Desktop: true, Severities: []string{SevCritical}}, SevHigh, false},
+		{"muted even with desktop and severity on", &Notify{Desktop: true, Severities: []string{SevHigh}, MuteUntil: future}, SevHigh, false},
+		{"all three disabled together", &Notify{Desktop: false, Severities: []string{}, MuteUntil: future}, SevHigh, false},
+		{"expired mute with desktop and severity on", &Notify{Desktop: true, Severities: []string{SevHigh}, MuteUntil: past}, SevHigh, true},
+	}
+	for _, tc := range cases {
+		if got := tc.n.ShouldToast(tc.sev); got != tc.want {
+			t.Errorf("%s: ShouldToast(%q) = %v, want %v", tc.name, tc.sev, got, tc.want)
+		}
+	}
+
+	// Webhook gate mirrors severity + mute window.
+	if (&Notify{WebhookURL: "http://127.0.0.1:1", Severities: []string{}}).ShouldWebhook(SevHigh) {
+		t.Error("ShouldWebhook must be false when no severity is chosen")
+	}
+	if (&Notify{WebhookURL: "http://127.0.0.1:1", Severities: []string{SevHigh}, MuteUntil: future}).ShouldWebhook(SevHigh) {
+		t.Error("ShouldWebhook must be false while muted")
+	}
+
+	// Engine.dispatch must record alerts without calling notifyUser when gated.
+	store := newTestStore(t)
+	e := &Engine{store: store}
+	var toasts []string
+	old := notifyUser
+	notifyUser = func(a *Alert, sound bool) { toasts = append(toasts, a.Title) }
+	t.Cleanup(func() { notifyUser = old })
+
+	// 1) Empty severities, desktop off, muted (matches Settings UI "nothing sent" + muted).
+	rules := DefaultRules()
+	rules.Notify = Notify{Desktop: false, Sound: false, Severities: []string{}, MuteUntil: future}
+	e.rules.Store(rules)
+	e.dispatch([]Finding{{
+		Check: "ports", Severity: SevHigh,
+		Title: "Network-reachable System (SMB / NetBIOS) on tcp/445",
+		Fingerprint: "gate-1",
+	}})
+	if len(toasts) != 0 {
+		t.Fatalf("expected 0 toasts when disabled/empty/muted, got %q", toasts)
+	}
+	if len(store.Alerts(0, "")) != 1 {
+		t.Fatalf("expected 1 recorded alert, got %d", len(store.Alerts(0, "")))
+	}
+
+	// 2) Desktop on, empty severities: must still not toast.
+	rules = DefaultRules()
+	rules.Notify = Notify{Desktop: true, Severities: []string{}}
+	e.rules.Store(rules)
+	e.dispatch([]Finding{{Check: "ports", Severity: SevCritical, Title: "crit", Fingerprint: "gate-2"}})
+	if len(toasts) != 0 || len(store.Alerts(0, "")) != 2 {
+		t.Fatalf("empty severities toasted=%q alerts=%d", toasts, len(store.Alerts(0, "")))
+	}
+
+	// 3) Desktop on + severity chosen, but muted: must still not toast.
+	rules = DefaultRules()
+	rules.Notify = Notify{Desktop: true, Severities: []string{SevHigh}, MuteUntil: future}
+	e.rules.Store(rules)
+	e.dispatch([]Finding{{Check: "ports", Severity: SevHigh, Title: "muted high", Fingerprint: "gate-3"}})
+	if len(toasts) != 0 || len(store.Alerts(0, "")) != 3 {
+		t.Fatalf("muted toasted=%q alerts=%d", toasts, len(store.Alerts(0, "")))
+	}
+
+	// 4) Unmuted + desktop on + severity chosen: must toast once.
+	rules = DefaultRules()
+	rules.Notify = Notify{Desktop: true, Severities: []string{SevHigh}}
+	e.rules.Store(rules)
+	e.dispatch([]Finding{{Check: "ports", Severity: SevHigh, Title: "allowed high", Fingerprint: "gate-4"}})
+	if !slices.Equal(toasts, []string{"allowed high"}) {
+		t.Fatalf("expected 1 toast for allowed high, got %q", toasts)
+	}
+}
+
+// Saving desktop=false, severities=[], and mute_minutes=30 via /api/notify
+// immediately stops Engine.dispatch from firing toasts while still recording alerts.
+func TestNotifyAPISilencesEngineDispatch(t *testing.T) {
+	dir := t.TempDir()
+	store := newTestStore(t)
+	e := &Engine{store: store}
+	rules := LoadRules(dir)
+	e.rules.Store(rules)
+	s := &Server{engine: e, store: store, dataDir: dir}
+	s.rules.Store(rules)
+
+	var toasts int
+	old := notifyUser
+	notifyUser = func(a *Alert, sound bool) { toasts++ }
+	t.Cleanup(func() { notifyUser = old })
+
+	req := httptest.NewRequest("POST", "/api/notify",
+		strings.NewReader(`{"desktop": false, "sound": false, "severities": [], "mute_minutes": 30}`))
+	rec := httptest.NewRecorder()
+	s.handleRoot(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/notify = %d %s", rec.Code, rec.Body.String())
+	}
+
+	e.dispatch([]Finding{{
+		Check: "ports", Severity: SevHigh,
+		Title: "Network-reachable System (SMB / NetBIOS) on tcp/445",
+		Fingerprint: "api-gate-1",
+	}})
+	if toasts != 0 {
+		t.Fatalf("toasts = %d, want 0 after /api/notify disabled + empty + muted", toasts)
+	}
+	if len(store.Alerts(0, "")) != 1 {
+		t.Fatalf("alerts = %d, want 1 recorded", len(store.Alerts(0, "")))
+	}
+}
+
 func mustRead(t *testing.T, dir string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "rules.user.json"))

@@ -124,6 +124,37 @@ func LookupMACVendor(mac string) string {
 	return ""
 }
 
+// windowsDefaultGatewayFn is wired in landiscovery_windows.go so Windows
+// resolves the default gateway without altering macOS/Linux routing code.
+var windowsDefaultGatewayFn func() string
+
+func isWinLANNeighbor(ip net.IP, mac string) bool {
+	if ip == nil || ip.IsMulticast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil && v4[3] == 255 {
+		return false
+	}
+	if len(mac) >= 2 {
+		if b, err := strconv.ParseUint(mac[:2], 16, 8); err == nil && (b&0x01) != 0 {
+			return false // Ethernet multicast/broadcast MAC (e.g. 01:00:5e:...)
+		}
+	}
+	return true
+}
+
+func purgeWindowsMulticastLANDevices(ctx *Ctx) {
+	if runtime.GOOS != "windows" || ctx == nil || ctx.Store == nil {
+		return
+	}
+	ctx.Store.mu.Lock()
+	_, _ = ctx.Store.db.Exec(
+		`DELETE FROM lan_devices
+		 WHERE mac LIKE '01:00:5e:%' OR mac LIKE '33:33:%'
+		    OR ip LIKE '224.%' OR ip LIKE '239.%'`)
+	ctx.Store.mu.Unlock()
+}
+
 // ParseARPTable extracts (ip, mac) pairs from `arp -a` output on macOS, Linux,
 // and Windows.
 func ParseARPTable(out string) map[string]string {
@@ -136,8 +167,10 @@ func ParseARPTable(out string) map[string]string {
 			continue
 		}
 		if m := arpWinRe.FindStringSubmatch(line); len(m) == 3 {
-			if mac := normalizeMAC(m[2]); mac != "" && net.ParseIP(m[1]) != nil {
-				res[mac] = m[1]
+			if mac := normalizeMAC(m[2]); mac != "" {
+				if ip := net.ParseIP(m[1]); ip != nil && isWinLANNeighbor(ip, mac) {
+					res[mac] = m[1]
+				}
 			}
 		}
 	}
@@ -367,6 +400,11 @@ func defaultGatewayIP() string {
 		cmd = exec.CommandContext(ctx, findSysBin("route", "/sbin/route"), "-n", "get", "default")
 	case "linux":
 		cmd = exec.CommandContext(ctx, findSysBin("ip", "/sbin/ip", "/usr/sbin/ip"), "route", "show", "default")
+	case "windows":
+		if windowsDefaultGatewayFn != nil {
+			return windowsDefaultGatewayFn()
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -528,6 +566,7 @@ func discoverLAN(ctx *Ctx, forget bool) ([]LANDevice, error) {
 	ctx.Store.mu.Lock()
 	_, _ = ctx.Store.db.Exec("DELETE FROM lan_devices WHERE mac = '02:00:00:00:00:00'")
 	ctx.Store.mu.Unlock()
+	purgeWindowsMulticastLANDevices(ctx)
 
 	addLANNeighbors(ctx, seen, selfMACs, gwIP, now, noteNew, knownBefore)
 	// Probed-alive IPs the neighbor table doesn't cover get MAC-less rows
@@ -708,6 +747,7 @@ func ListLANDevices(ctx *Ctx) ([]LANDevice, error) {
 	if ctx == nil || ctx.Store == nil {
 		return []LANDevice{}, nil
 	}
+	purgeWindowsMulticastLANDevices(ctx)
 	now := Now()
 	ctx.Store.mu.Lock()
 	rows, err := ctx.Store.db.Query(

@@ -1,3 +1,7 @@
+/* ------------------------------------------------------------- blocking -- */
+
+/* "Expires" cell for the firewall/DNS rule tables: an em-dash for permanent
+   rules, a ticking countdown for temporary ones (tickExpiryCells rewrites
    the text every second from data-expires; the absolute deadline rides in
    the tooltip). */
 function expiryCellHTML(r) {

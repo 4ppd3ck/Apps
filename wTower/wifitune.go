@@ -207,6 +207,35 @@ func getWifiTune(ctx *Ctx) map[string]any {
 	}
 }
 
+// wifiTunePlatformRunner allows Windows to run the Wi-Fi benchmark natively
+// without requiring bash or external scripts; nil keeps the bash runner.
+var wifiTunePlatformRunner func(ctx context.Context, wctx *Ctx, csvPath string) ([]string, error)
+
+func runWifiTuneBash(runCtx context.Context, script, csvPath string) ([]string, string) {
+	cmd := exec.CommandContext(runCtx, "bash", script, "--once", "--json", "--csv", csvPath)
+	out, err := cmd.Output()
+
+	var recs []string
+	var errMsg string
+	if len(out) > 0 {
+		var parsed struct {
+			OK              bool     `json:"ok"`
+			Error           string   `json:"error"`
+			Recommendations []string `json:"recommendations"`
+		}
+		if jerr := json.Unmarshal(out, &parsed); jerr == nil {
+			recs = parsed.Recommendations
+			if !parsed.OK && parsed.Error != "" {
+				errMsg = parsed.Error
+			}
+		}
+	}
+	if err != nil && errMsg == "" {
+		errMsg = err.Error()
+	}
+	return recs, errMsg
+}
+
 func postWifiTuneRun(ctx *Ctx) (map[string]any, int) {
 	ctx.wifiMu.Lock()
 	if ctx.wifiRunning {
@@ -224,26 +253,17 @@ func postWifiTuneRun(ctx *Ctx) (map[string]any, int) {
 	go func() {
 		runCtx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(runCtx, "bash", script, "--once", "--json", "--csv", csvPath)
-		out, err := cmd.Output()
 
 		var recs []string
 		var errMsg string
-		if len(out) > 0 {
-			var parsed struct {
-				OK              bool     `json:"ok"`
-				Error           string   `json:"error"`
-				Recommendations []string `json:"recommendations"`
+		if wifiTunePlatformRunner != nil {
+			var err error
+			recs, err = wifiTunePlatformRunner(runCtx, ctx, csvPath)
+			if err != nil {
+				errMsg = err.Error()
 			}
-			if jerr := json.Unmarshal(out, &parsed); jerr == nil {
-				recs = parsed.Recommendations
-				if !parsed.OK && parsed.Error != "" {
-					errMsg = parsed.Error
-				}
-			}
-		}
-		if err != nil && errMsg == "" {
-			errMsg = err.Error()
+		} else {
+			recs, errMsg = runWifiTuneBash(runCtx, script, csvPath)
 		}
 
 		ctx.wifiMu.Lock()

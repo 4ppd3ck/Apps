@@ -368,9 +368,6 @@ func (e *Engine) runOnce(interval string) {
 
 // dispatch turns findings into alerts (deduped) and desktop notifications.
 func (e *Engine) dispatch(findings []Finding) {
-	// one notification policy per dispatch: a change mid-way applies from
-	// the next scan
-	notify := e.ruleSet().Notify
 	for _, f := range findings {
 		if f.Fingerprint == "" {
 			continue
@@ -388,11 +385,12 @@ func (e *Engine) dispatch(findings []Finding) {
 		if alert != nil && reNotify && !autoAck {
 			applyAutoResponse(e.ruleSet(), e.intel, e.monitor, e.store, alert)
 		}
-		// what the user chose to be told about — pop-up and webhook alike.
-		// The snooze silences both, but the alert still records and shows:
-		// muting is "don't interrupt me", not "don't watch".
-		if alert != nil && reNotify && notify.Notifies(f.Severity) && !notify.MutedNow() {
-			if notify.Desktop {
+		// Re-read the live notify rules right at delivery so a mute or
+		// toggle saved mid-scan suppresses remaining alerts immediately.
+		// Muting silences pop-ups and webhooks while still recording alerts.
+		if alert != nil && reNotify {
+			notify := e.ruleSet().Notify
+			if notify.ShouldToast(alert.Severity) {
 				notifyUser(alert, notify.Sound)
 			}
 			NotifyWebhook(alert, &notify)

@@ -42,7 +42,7 @@ type Wired struct {
 
 func NewWired(launcherURL, wpurgeURL string) *Wired {
 	return &Wired{
-		hc:          &http.Client{Timeout: 3 * time.Second},
+		hc:          &http.Client{Timeout: 6 * time.Second},
 		launcherURL: strings.TrimRight(launcherURL, "/"),
 		wpurgeURL:   strings.TrimRight(wpurgeURL, "/"),
 	}
@@ -78,17 +78,33 @@ func (w *Wired) Status() map[string]Peer {
 	// namespace on it.
 	if whawkURL != "" {
 		out["whawk"] = probe(w.hc, "wHawk", whawkURL, "/api/status")
+	} else if lerr != nil {
+		out["whawk"] = Peer{Name: "wHawk", Error: lerr.Error()}
+	}
+	cachedAt := Now()
+	if lerr != nil {
+		cachedAt -= 8 // retry quickly when the launcher registry was unreachable
 	}
 	w.mu.Lock()
-	w.out, w.at = out, Now()
+	w.out, w.at = out, cachedAt
 	w.mu.Unlock()
 	return out
 }
 
+// PeerURL resolves an app's base URL from AppDeck's /api/apps registry.
+func (w *Wired) PeerURL(id string) string {
+	apps, err := w.launcherApps()
+	if err != nil {
+		return ""
+	}
+	return appURL(apps, id)
+}
+
 type launcherApp struct {
-	ID      string `json:"id"`
-	Port    int    `json:"port"`
-	Running bool   `json:"running"`
+	ID           string `json:"id"`
+	Port         int    `json:"port"`
+	PortOverride int    `json:"portOverride"`
+	Running      bool   `json:"running"`
 }
 
 func (w *Wired) launcherApps() ([]launcherApp, error) {
@@ -113,8 +129,14 @@ func (w *Wired) launcherApps() ([]launcherApp, error) {
 
 func appURL(apps []launcherApp, id string) string {
 	for _, a := range apps {
-		if a.ID == id && a.Port != 0 {
-			return fmt.Sprintf("http://127.0.0.1:%d", a.Port)
+		if a.ID == id {
+			p := a.Port
+			if a.PortOverride != 0 {
+				p = a.PortOverride
+			}
+			if p != 0 {
+				return fmt.Sprintf("http://127.0.0.1:%d", p)
+			}
 		}
 	}
 	return ""

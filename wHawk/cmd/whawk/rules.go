@@ -20,8 +20,9 @@ type Rules struct {
 	// provider: "label" (record at info, labelled — never notifies),
 	// "suppress" (never alert at all), "autoack" (alert lands pre-acked),
 	// "off" (ignore wGrid entirely).
-	IntelURL    string `json:"wgrid_url"`
-	IntelMatch  string `json:"wgrid_match"`
+	IntelURL       string `json:"wgrid_url"`
+	intelURLCustom bool
+	IntelMatch     string `json:"wgrid_match"`
 	TickSeconds int    `json:"tick_seconds"`
 	SlowMinutes int    `json:"slow_minutes"`
 	// FixedTicks disables power-adaptive scanning: when false (default) the
@@ -172,6 +173,18 @@ func (n *Notify) MutedAt(now float64) bool {
 // MutedNow is MutedAt at the current time.
 func (n *Notify) MutedNow() bool {
 	return n.MutedAt(float64(time.Now().UnixNano()) / 1e9)
+}
+
+// ShouldToast reports whether a desktop notification may be shown for sev:
+// pop-ups enabled, sev chosen, and not muted.
+func (n *Notify) ShouldToast(sev string) bool {
+	return n != nil && n.Desktop && n.Notifies(sev) && !n.MutedNow()
+}
+
+// ShouldWebhook reports whether a webhook notification may be sent for sev:
+// webhook configured, sev chosen, and not muted.
+func (n *Notify) ShouldWebhook(sev string) bool {
+	return n != nil && n.WebhookURL != "" && n.Notifies(sev) && !n.MutedNow()
 }
 
 // PostureMode classifies the current rules into one of three presets:
@@ -424,6 +437,7 @@ func LoadRules(dataDir string) *Rules {
 	}
 	if overlay.IntelURL != "" {
 		r.IntelURL = strings.TrimRight(overlay.IntelURL, "/")
+		r.intelURLCustom = true
 	}
 	switch overlay.IntelMatch {
 	case "label", "suppress", "autoack", "off":

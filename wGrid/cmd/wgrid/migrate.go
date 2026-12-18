@@ -132,10 +132,12 @@ func copyTree(src, dst string) error {
 	})
 }
 
-// intelSeedJSON is the shipped feed seed (data/intel/sources.json): the
-// FireHOL level1 git source ("Block ads (IP)") alongside the code defaults.
-// It is written into a fresh feed data folder so a new install keeps
-// seeding the same source the merged app shipped.
+// intelSeedJSON is the shipped feed seed (data/intel/sources.json): an
+// empty user list — the defaults are code-owned and nothing extra is
+// seeded. (It used to carry the FireHOL level1 git source, "Block ads
+// (IP)", which needs a git install; see retiredSeed in sources.go.) It is
+// written into a fresh feed data folder so the feed owns a sources.json
+// from the first start.
 //
 // (embed is imported for this directive only.)
 //

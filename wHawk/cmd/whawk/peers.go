@@ -33,7 +33,7 @@ func launcherURL() string {
 // discoverPeerURL asks the launcher's /api/apps registry where the app with
 // the given id currently serves ("" when unreachable or not listed).
 func discoverPeerURL(launcher, id string) string {
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 6 * time.Second}
 	resp, err := client.Get(launcher + "/api/apps")
 	if err != nil {
 		return ""
@@ -43,15 +43,22 @@ func discoverPeerURL(launcher, id string) string {
 		return ""
 	}
 	var apps []struct {
-		ID   string `json:"id"`
-		Port int    `json:"port"`
+		ID           string `json:"id"`
+		Port         int    `json:"port"`
+		PortOverride int    `json:"portOverride"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&apps) != nil {
 		return ""
 	}
 	for _, a := range apps {
-		if a.ID == id && a.Port != 0 {
-			return fmt.Sprintf("http://127.0.0.1:%d", a.Port)
+		if a.ID == id {
+			p := a.Port
+			if a.PortOverride != 0 {
+				p = a.PortOverride
+			}
+			if p != 0 {
+				return fmt.Sprintf("http://127.0.0.1:%d", p)
+			}
 		}
 	}
 	return ""

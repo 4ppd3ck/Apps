@@ -66,11 +66,7 @@ func (h *Hub) Broadcast(payload any) {
 //
 // Fire-and-forget with a short timeout; failure never blocks the engine.
 func NotifyWebhook(a *Alert, rules *Notify) {
-	if rules == nil || rules.WebhookURL == "" {
-		return
-	}
-	// the same choice the pop-ups follow: which severities to tell about
-	if !rules.Notifies(a.Severity) {
+	if a == nil || !rules.ShouldWebhook(a.Severity) {
 		return
 	}
 	format := rules.WebhookFormat
