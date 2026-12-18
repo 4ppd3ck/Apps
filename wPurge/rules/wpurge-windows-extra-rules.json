@@ -409,7 +409,7 @@
    "source": "https://python-poetry.org/docs/configuration/#cache-dir"
   },
   {
-   "id": "win-vscode-caches",
+   "id": "win-vscode-cursor-caches",
    "title": "VS Code / Cursor — code caches",
    "description": "Compiled code cache and copies of extension installers for VS Code and Cursor (%APPDATA%\\Code and %APPDATA%\\Cursor: CachedData, CachedExtensionVSIXs, Cache). These folders are not documented by Microsoft, so this starts unchecked.",
    "category": "Caches",
