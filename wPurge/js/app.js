@@ -6,6 +6,11 @@
 
 const $ = s => document.querySelector(s);
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function keepScroll(render) {
+  const y = window.scrollY;
+  render();
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+}
 const CAT_ICON = { Caches: '🗃️', Development: '🛠️', Logs: '📜', System: '⚙️', Trash: '🗑️', Downloads: '📥', Docker: '🐳', AI: '🤖', Custom: '📁' };
 const OS_NAME = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' };
 let report = null;
@@ -523,13 +528,15 @@ function render() {
   $('#results').innerHTML = html;
   $('#results').hidden = false;
   $('#buildupFilter').hidden = rules.length === 0;
-  $('#vgCollapseAll').hidden = $('#vgExpandAll').hidden = rules.length === 0;
+  $('#vgToggleAll').hidden = rules.length === 0;
+  syncVGroupToggle();
   applyBuildupFilter();
 
   // remember each group's collapsed/expanded state across renders
   document.querySelectorAll('details[data-vgroup]').forEach(d =>
     d.addEventListener('toggle', () => {
       try { localStorage.setItem('wpurge.vg.' + d.dataset.vgroup, d.open ? 'open' : 'closed'); } catch (e) {}
+      syncVGroupToggle();
     }));
 
   document.querySelectorAll('input[data-rule]').forEach(cb =>
@@ -850,12 +857,167 @@ function setUninstallScope(scope) {
   $('#appDetail').hidden = true; // the open detail card may belong to the other scope
   appSelected.clear();           // selections never span scopes
   renderApps();
+  renderFootprint();
 }
 
 // Batch selection: a Set of app paths (never spans scopes; AppDeck apps
 // selected here are skipped by the batch endpoint with a pointer back to
 // the launcher, since those uninstalls are permanent).
 const appSelected = new Set();
+
+/* ---------- Disk Footprint strip ---------- */
+// Proportional bars (Balanced) or a single stacked bar (Linear) of installed
+// applications' install sizes (the backend's /api/app/footprint walks each
+// install location once, cached server-side). Click a row/block to inspect
+// the app, Ctrl+Click to add it to the batch selection — the same verbs the
+// cards below offer. The strip follows the System/AppDeck sub-tab and is
+// purely decorative on failure.
+
+let footprintCache = null;
+let footprintAt = 0;
+let fpMode = localStorage.getItem('wpurge.fpMode') === 'linear' ? 'linear' : 'balanced';
+let fpOrder = localStorage.getItem('wpurge.fpOrder') === 'asc' ? 'asc' : 'desc';
+
+function setFpMode(m) {
+  fpMode = m;
+  localStorage.setItem('wpurge.fpMode', m);
+  $('#fpBalanced').classList.toggle('on', m === 'balanced');
+  $('#fpLinear').classList.toggle('on', m === 'linear');
+  renderFootprint();
+}
+
+async function loadFootprint(force) {
+  if (footprintCache && !force && Date.now() - footprintAt < 60000) {
+    renderFootprint();
+    return;
+  }
+  try {
+    footprintCache = await api('/api/app/footprint');
+    footprintAt = Date.now();
+    renderFootprint();
+  } catch (e) { /* the strip is a visual aid — the app list still works without it */ }
+}
+
+// fpPalette: a stable color per app name (6 tint classes in the CSS).
+function fpPalette(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return h % 6;
+}
+
+function renderFootprint() {
+  const box = $('#footprintBox');
+  if (!appsCache || !footprintCache) return;
+  // Scoped like the cards below: selections never span scopes, so neither
+  // does the strip.
+  const all = (footprintCache.apps || []).filter(a => (a.scope || 'system') === uninstallScope);
+  const sized = all.filter(a => a.bytes > 0);
+  box.hidden = sized.length === 0;
+  if (box.hidden) return;
+  const total = sized.reduce((s, a) => s + a.bytes, 0);
+  const unsized = all.length - sized.length;
+
+  // Only as many apps as fit readably: 5, 10 or 15 by the strip's width,
+  // in the chosen order; everything else is summarized in a separate "Other"
+  // chip below the map so it never crowds or swamps the proportional view.
+  sized.sort((a, b) => fpOrder === 'asc' ? a.bytes - b.bytes : b.bytes - a.bytes);
+  const avail = (box.clientWidth || 960) - 30;
+  const fit = avail >= 1400 ? 15 : avail >= 720 ? 10 : 5;
+  const shown = sized.slice(0, fit);
+  const restCount = sized.length - shown.length;
+  const restBytes = total - shown.reduce((s, a) => s + a.bytes, 0);
+  $('#fpMeta').textContent =
+    `· ${fmtBytes(total)} across ${sized.length} app${sized.length === 1 ? '' : 's'}` +
+    (restCount > 0 ? ` · ${fpOrder === 'asc' ? 'least' : 'top'} ${shown.length}` : '') +
+    (unsized > 0 ? ` · ${unsized} without a measurable folder` : '');
+  const map = $('#fpMap');
+  map.classList.toggle('linear', fpMode === 'linear');
+  if (fpMode === 'linear') {
+    const shownTotal = shown.reduce((s, a) => s + a.bytes, 0) || 1;
+    let cx = 0;
+    map.innerHTML = shown.map(a => {
+      const w = a.bytes / shownTotal * 100;
+      const x = cx;
+      cx += w;
+      return `
+        <div class="fp-block fp-c${fpPalette(a.name)}${appSelected.has(a.path) ? ' selected' : ''}"
+             style="left:${x}%;top:0;width:${w}%;height:100%"
+             data-app="${esc(a.path || '')}"
+             title="${esc(a.name)} - ${fmtBytes(a.bytes)}">
+          <span class="fp-label">${esc(a.name)} - ${fmtBytes(a.bytes)}</span>
+        </div>`;
+    }).join('');
+  } else {
+    const maxBytes = Math.max(...shown.map(a => a.bytes), 1);
+    map.innerHTML = shown.map(a => {
+      const pct = Math.max(a.bytes / maxBytes * 100, 1.5);
+      return `
+        <div class="fp-row${appSelected.has(a.path) ? ' selected' : ''}"
+             data-app="${esc(a.path || '')}"
+             title="${esc(a.name)} - ${fmtBytes(a.bytes)}">
+          <span class="fp-bar-fill fp-c${fpPalette(a.name)}" style="width:${pct}%"></span>
+          <span class="fp-label">${esc(a.name)} - ${fmtBytes(a.bytes)}</span>
+        </div>`;
+    }).join('');
+  }
+  const otherEl = $('#fpOther');
+  if (restCount > 0) {
+    otherEl.hidden = false;
+    otherEl.innerHTML = `<button type="button" class="fp-other-chip" title="Click to jump to the app list">Other ${restCount} app${restCount === 1 ? '' : 's'} · ${fmtBytes(restBytes)}</button>`;
+  } else {
+    otherEl.hidden = true;
+    otherEl.innerHTML = '';
+  }
+}
+
+let fpCollapsed = localStorage.getItem('wpurge.fpCollapsed') === '1';
+
+function setFpCollapsed(c) {
+  fpCollapsed = c;
+  localStorage.setItem('wpurge.fpCollapsed', c ? '1' : '0');
+  $('#footprintBox').classList.toggle('collapsed', c);
+  $('#fpToggle').textContent = c ? '▸' : '▾';
+  $('#fpToggle').setAttribute('aria-expanded', String(!c));
+}
+
+// Click = inspect (openApp), Ctrl/Cmd+Click = toggle batch selection —
+// mirroring the card grid below; the "Other" chip jumps to the list.
+$('#fpMap').addEventListener('click', (e) => {
+  const block = e.target.closest('.fp-block, .fp-row');
+  if (!block) return;
+  const path = block.dataset.app;
+  if (!path) return;
+  if (e.ctrlKey || e.metaKey) {
+    if (appSelected.has(path)) appSelected.delete(path);
+    else appSelected.add(path);
+    renderApps();
+    updateAppsBar();
+    syncAppDetailFromSelection();
+  } else {
+    openApp(path);
+  }
+});
+$('#fpOther').addEventListener('click', (e) => {
+  if (!e.target.closest('.fp-other-chip')) return;
+  $('#appsList').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+$('#fpBalanced').addEventListener('click', () => setFpMode('balanced'));
+$('#fpLinear').addEventListener('click', () => setFpMode('linear'));
+$('#fpOrder').value = fpOrder;
+$('#fpOrder').addEventListener('change', () => {
+  fpOrder = $('#fpOrder').value;
+  localStorage.setItem('wpurge.fpOrder', fpOrder);
+  renderFootprint();
+});
+// How many apps fit depends on the strip's width.
+let fpResizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(fpResizeTimer);
+  fpResizeTimer = setTimeout(renderFootprint, 150);
+});
+$('#fpToggle').addEventListener('click', () => setFpCollapsed(!fpCollapsed));
+setFpMode(fpMode);
+setFpCollapsed(fpCollapsed);
 
 function updateAppsBar() {
   const bar = $('#appsBar');
@@ -869,6 +1031,7 @@ document.querySelectorAll('#uninstallSubtabs button').forEach(b =>
   b.addEventListener('click', () => setUninstallScope(b.dataset.scope)));
 
 async function loadApps(force) {
+  loadFootprint(force); // fire-and-forget: the strip updates when its data lands
   if (appsCache && !force) { renderApps(); return; }
   $('#appsMeta').textContent = 'listing installed applications…';
   try {
@@ -935,6 +1098,7 @@ function renderApps() {
     }));
   $('#appsAll').checked = list.length > 0 && list.every(a => appSelected.has(a.path));
   updateAppsBar();
+  renderFootprint(); // the strip needs both its sizes and this list — whichever lands last draws it
 }
 
 let appDetailSeq = 0;
@@ -951,7 +1115,7 @@ function syncAppDetailFromSelection() {
     openApp(onlyPath);
     return;
   }
-  renderMultiAppDetail();
+  keepScroll(renderMultiAppDetail);
 }
 
 async function fetchAppLeftovers(path) {
@@ -1038,8 +1202,7 @@ async function renderMultiAppDetail() {
         <div class="detail-head">
           <h3>${metaParts.join(' · ')}</h3>
           <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn small ghost" id="multiExpandAll" title="Expand every selected application">▾ Expand all</button>
-            <button class="btn small ghost" id="multiCollapseAll" title="Collapse every selected application">▴ Collapse all</button>
+            <button class="btn small ghost" id="multiToggleAll" title="Expand or collapse every selected application">▾ Expand all</button>
             <button class="btn small ghost" id="detailBack">← All applications</button>
           </span>
         </div>
@@ -1051,23 +1214,27 @@ async function renderMultiAppDetail() {
         </div>
       </div>`;
     $('#detailBack').addEventListener('click', () => { $('#appDetail').hidden = true; });
-    $('#multiExpandAll').addEventListener('click', () => {
-      document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el => {
-        el.open = true;
-        multiAppCollapsed.delete(el.dataset.app);
+    const multiGroups = () => [...document.querySelectorAll('#multiAppList details.multi-app-group')];
+    const syncMultiToggle = () => {
+      $('#multiToggleAll').textContent = multiGroups().some(el => !el.open)
+        ? '▾ Expand all' : '▴ Collapse all';
+    };
+    $('#multiToggleAll').addEventListener('click', () => {
+      const expand = multiGroups().some(el => !el.open);
+      multiGroups().forEach(el => {
+        el.open = expand;
+        if (expand) multiAppCollapsed.delete(el.dataset.app);
+        else multiAppCollapsed.add(el.dataset.app);
       });
-    });
-    $('#multiCollapseAll').addEventListener('click', () => {
-      document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el => {
-        el.open = false;
-        multiAppCollapsed.add(el.dataset.app);
-      });
+      syncMultiToggle();
     });
     document.querySelectorAll('#multiAppList details.multi-app-group').forEach(el =>
       el.addEventListener('toggle', () => {
         if (el.open) multiAppCollapsed.delete(el.dataset.app);
         else multiAppCollapsed.add(el.dataset.app);
+        syncMultiToggle();
       }));
+    syncMultiToggle();
     $('#multiUninstallBtn').addEventListener('click', uninstallBatchFlow);
     $('#multiDeselectBtn').addEventListener('click', () => $('#appsDeselect').click());
     document.querySelectorAll('#multiAppList [data-unselect]').forEach(btn =>
@@ -2117,9 +2284,17 @@ $('#rulesClearBtn').addEventListener('click', clearImportedRules);
 // folders to scan
 $('#customFolderPick').addEventListener('click', pickCustomFolder);
 
-// expand / collapse all verdict groups
-$('#vgExpandAll').addEventListener('click', () => setAllVGroups(true));
-$('#vgCollapseAll').addEventListener('click', () => setAllVGroups(false));
+// expand / collapse all verdict groups (one button, label flips with state)
+function syncVGroupToggle() {
+  const btn = $('#vgToggleAll');
+  if (!btn || btn.hidden) return;
+  btn.textContent = [...document.querySelectorAll('details[data-vgroup]')]
+    .some(d => !d.open) ? '▾ Expand all' : '▴ Collapse all';
+}
+$('#vgToggleAll').addEventListener('click', () => {
+  setAllVGroups([...document.querySelectorAll('details[data-vgroup]')].some(d => !d.open));
+  syncVGroupToggle();
+});
 
 // buildup filter
 $('#buildupFilter').addEventListener('input', applyBuildupFilter);

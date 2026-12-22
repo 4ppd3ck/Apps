@@ -55,8 +55,7 @@
       <button id="scanBtn" class="btn primary">🔍 Scan this machine</button>
       <div class="progress" id="scanProgress" hidden><div class="bar" id="scanBar"></div></div>
       <input id="buildupFilter" class="search" type="search" placeholder="Filter rules…" hidden>
-      <button id="vgExpandAll" class="btn small ghost" hidden title="Expand every result group">▾ Expand all</button>
-      <button id="vgCollapseAll" class="btn small ghost" hidden title="Collapse every result group">▴ Collapse all</button>
+      <button id="vgToggleAll" class="btn small ghost" hidden title="Expand or collapse every result group">▾ Expand all</button>
       <span id="scanMeta" class="muted"></span>
     </div>
     <div id="results" hidden aria-live="polite"></div>
@@ -71,6 +70,23 @@
     <div class="subtabs" id="uninstallSubtabs">
       <button data-scope="system" class="on">🖥️ System</button>
       <button data-scope="appdeck">🧩 AppDeck</button>
+    </div>
+    <div id="footprintBox" class="footprint" hidden>
+      <div class="fp-head">
+        <button id="fpToggle" class="fp-toggle" aria-expanded="true" title="Expand or collapse the footprint map">▾</button>
+        <span class="fp-title">App Disk Footprint <span class="muted" id="fpMeta"></span></span>
+        <span class="fp-hint muted small">Click to inspect · Ctrl+Click selects</span>
+        <span class="fp-modes" role="group" aria-label="Layout mode">
+          <button id="fpBalanced" class="btn small ghost on" title="Labelled proportional bars, one per row">Balanced</button>
+          <button id="fpLinear" class="btn small ghost" title="One proportional bar">Linear</button>
+          <select id="fpOrder" class="fp-select" aria-label="Which apps to show" title="Show the apps with the largest or the smallest footprint">
+            <option value="desc">Top size</option>
+            <option value="asc">Least size</option>
+          </select>
+        </span>
+      </div>
+      <div id="fpMap" class="fp-map" aria-label="Disk footprint of installed applications"></div>
+      <div id="fpOther" class="fp-other-row" hidden></div>
     </div>
     <div class="toolbar">
       <input id="appSearch" class="search" type="search" placeholder="Filter applications…">
@@ -317,7 +333,7 @@
     <li>The rules database ships as per-OS files under <code>rules/</code>: <code id="trustRulesFiles">wpurge-<your OS>-rules.json</code> (built-ins) plus an <code>-extra-rules.json</code> catalog, and an optional operator-imported ruleset. <span id="trustSigned"></span></li>
     <li><b>Guardrails</b> keep system and shared locations (Library roots, Containers, your user folders) out of every scan and deletion. Experts can lift that protection from the 🛡️ button in the header; the home directory itself stays protected either way.</li>
     <li>The journal lives at <code id="trustJournal"></code>.</li>
-    <li>Scans never send anything anywhere; every endpoint listed in the README runs on this machine, for this machine.</li>
+    <li>Scans and app disk-footprint sizes never send anything anywhere; every endpoint listed in the README runs on this machine, for this machine.</li>
   </ul>
 
   <div class="dialog-actions"><button class="btn primary" id="trustClose">Close</button></div>

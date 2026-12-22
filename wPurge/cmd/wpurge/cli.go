@@ -155,7 +155,7 @@ func cliScan(srv *server, args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(rep)
 	}
-	fmt.Printf("💧 wPurge %s — buildup report (%s/%s)%s\n", appVersion, runtime.GOOS, runtime.GOARCH, signedNote(signed))
+	fmt.Printf("wPurge — buildup report (%s/%s)%s\n", runtime.GOOS, runtime.GOARCH, signedNote(signed))
 	for _, r := range rep.Rules {
 		switch r.Status {
 		case "ok":

@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "whawk",
   "name": "wHawk",
-  "icon": "🚨",
+  "icon": "🦅",
   "desc": "Host watchdog — alerts on intrusions and data theft",
   "category": "Security",
   "port": 0,

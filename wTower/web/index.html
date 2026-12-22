@@ -11,7 +11,7 @@
 <body>
 <header>
   <div class="brand">
-    <span class="logo">&#9678;</span>
+    <img class="logo" src="/web/icon.png" alt="">
     <div>
       <h1>wTower</h1>
       <div class="hostline" id="hostline">connecting&hellip;</div>
@@ -166,9 +166,7 @@
       <button id="clear-live-connection-filters" class="purge-btn clear-filters-btn"
               type="button" title="clear live connection filters">Clear</button>
       <button id="live-expand-all" class="purge-btn group-toggle" type="button"
-              title="expand every app group">Expand all</button>
-      <button id="live-collapse-all" class="purge-btn group-toggle" type="button"
-              title="collapse every app group">Collapse all</button>
+              title="expand or collapse every app group">Expand all</button>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -210,9 +208,7 @@
       <button id="clear-geo-countries-filters" class="purge-btn clear-filters-btn"
               type="button" title="clear country filters">Clear</button>
       <button id="geo-expand-all" class="purge-btn group-toggle" type="button"
-              title="expand every country group">Expand all</button>
-      <button id="geo-collapse-all" class="purge-btn group-toggle" type="button"
-              title="collapse every country group">Collapse all</button>
+              title="expand or collapse every country group">Expand all</button>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -258,9 +254,7 @@
       <button id="clear-sites-filters" class="purge-btn clear-filters-btn"
               type="button" title="clear site filters">Clear</button>
       <button id="sites-expand-all" class="purge-btn group-toggle" type="button"
-              title="expand every group">Expand all</button>
-      <button id="sites-collapse-all" class="purge-btn group-toggle" type="button"
-              title="collapse every group">Collapse all</button>
+              title="expand or collapse every group">Expand all</button>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -397,9 +391,7 @@
                 type="button" title="clear connection history filters">Clear</button>
         <button id="refresh-conns-btn" class="purge-btn" title="refresh saved connection history">refresh</button>
         <button id="history-expand-all" class="purge-btn group-toggle" type="button"
-                title="expand every process group">Expand all</button>
-        <button id="history-collapse-all" class="purge-btn group-toggle" type="button"
-                title="collapse every process group">Collapse all</button>
+                title="expand or collapse every process group">Expand all</button>
       </div>
     </div>
     <div id="connections-list" class="connections-list"><div class="empty">loading saved connection history&hellip;</div></div>
@@ -676,9 +668,7 @@
       <button id="clear-visits-filters" class="purge-btn clear-filters-btn"
               type="button" title="clear visit filters">Clear</button>
       <button id="visits-expand-all" class="purge-btn" type="button"
-              title="expand all site visit groups">Expand all</button>
-      <button id="visits-collapse-all" class="purge-btn" type="button"
-              title="collapse all site visit groups">Collapse all</button>
+              title="expand or collapse all site visit groups">Expand all</button>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -1344,7 +1334,10 @@
       <div class="settings-card">
         <div class="settings-card-head">
           <h3>Tables &amp; panels <span class="dim">(rename max 36 chars &middot; drag or pick tab to move)</span></h3>
-          <input id="settings-panel-filter" class="filter" type="search" placeholder="Filter panels&hellip;" aria-label="Filter panels">
+          <div class="settings-card-actions">
+            <button type="button" id="settings-panels-toggle-all" class="btn-sm">Collapse all</button>
+            <input id="settings-panel-filter" class="filter" type="search" placeholder="Filter panels&hellip;" aria-label="Filter panels">
+          </div>
         </div>
         <div id="settings-panels-list" class="settings-list"></div>
       </div>

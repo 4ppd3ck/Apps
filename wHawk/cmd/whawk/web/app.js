@@ -2,10 +2,21 @@
 "use strict";
 
 const $ = (s) => document.querySelector(s);
+
+/* Re-rendering a list replaces the row/button the user just clicked, so the
+   browser loses its scroll anchor and jumps to the top — remember the scroll
+   offset around the render and put it back. */
+function keepScroll(render) {
+  const y = window.scrollY;
+  render();
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+}
 const SEVS = ["critical", "high", "medium", "low", "info"];
 let status = null;
 let alerts = [];
-let alertFilter = { sev: "", hideAcked: true, state: "", check: "", window: "", sort: "new" };
+let alertFilter = { sev: "", hideAcked: true, state: "", check: "", window: "session", sort: "new" };
+let whawkStartedAt = Date.now() / 1000;
+const openEvidenceIds = new Set();
 let seenIds = new Set();
 let permissionData = null;
 let sensitiveData = null;
@@ -136,6 +147,9 @@ function renderTiles() {
 }
 
 function renderStatus() {
+  if (typeof status.uptime_s === "number") {
+    whawkStartedAt = (Date.now() / 1000) - status.uptime_s;
+  }
   $("#platform").textContent = `${status.os}/${status.arch} · uptime ${Math.floor(status.uptime_s / 60)}m`;
   const mon = status.wtower || {};
   const m = $("#wtowerState");
@@ -405,23 +419,25 @@ function renderAlerts() {
   $("#hideAcked").checked = alertFilter.hideAcked;
   if ($("#clearAlertFilters")) {
     const isDefault = !alertAppFilter && !alertFilter.sev && !alertFilter.check &&
-      !alertFilter.state && !alertFilter.window && alertFilter.sort === "new" && alertFilter.hideAcked;
+      !alertFilter.state && alertFilter.window === "session" && alertFilter.sort === "new" && alertFilter.hideAcked;
     $("#clearAlertFilters").disabled = isDefault;
   }
 
   const appNeedle = alertAppFilter.toLowerCase();
-  const windowSecs = Number(alertFilter.window) || 0;
+  const isSession = alertFilter.window === "session";
+  const windowSecs = isSession ? 0 : (Number(alertFilter.window) || 0);
   const now = Date.now() / 1000;
   const list = alerts.filter((a) =>
     (!alertFilter.sev || SEVS.indexOf(a.severity) <= SEVS.indexOf(alertFilter.sev)) &&
     (!alertFilter.check || a.check === alertFilter.check) &&
     (!alertFilter.state || silencingOf(a) === alertFilter.state) &&
     (!appNeedle || evidenceApp(a).toLowerCase().includes(appNeedle)) &&
+    (!isSession || a.ts >= whawkStartedAt) &&
     (!windowSecs || a.ts >= now - windowSecs) &&
     (!alertFilter.hideAcked || !a.acked));
   if (!list.length) {
     const why = alertFilter.sev ? " at this severity" : "";
-    const when = windowSecs ? " in this window" : "";
+    const when = isSession ? " since start" : (windowSecs ? " in this window" : "");
     $("#alertList").innerHTML = `<p class="muted">No alerts${why}${when} — wHawk is watching.</p>`;
     return;
   }
@@ -458,8 +474,14 @@ function renderAlerts() {
         <span>#${a.id}</span><span>${esc(a.check)}</span>
         <span>×${a.count}</span><span>${timeOf(a.first_ts)} → ${timeOf(a.ts)}</span>
       </div>
-      ${a.evidence ? `<details class="evid-wrap"${a.severity === "critical" || a.severity === "high" ? " open" : ""}><summary>Evidence</summary><pre class="evid">${esc(JSON.stringify(a.evidence, null, 1))}</pre></details>` : ""}
+      ${a.evidence ? `<details class="evid-wrap" data-id="${a.id}"${openEvidenceIds.has(a.id) ? " open" : ""}><summary>Evidence</summary><pre class="evid">${esc(JSON.stringify(a.evidence, null, 1))}</pre></details>` : ""}
     </div>`).join("");
+  document.querySelectorAll(".alert details.evid-wrap").forEach((d) =>
+    d.addEventListener("toggle", () => {
+      const id = Number(d.dataset.id);
+      if (d.open) openEvidenceIds.add(id);
+      else openEvidenceIds.delete(id);
+    }));
   document.querySelectorAll(".alert button.ack").forEach((b) =>
     b.addEventListener("click", async () => {
       await api("/api/ack", { method: "POST", body: JSON.stringify({ id: Number(b.dataset.id) }) });
@@ -760,7 +782,7 @@ function wirePermissionGroups() {
       const key = b.dataset.app;
       if (openPermissionApps.has(key)) openPermissionApps.delete(key);
       else openPermissionApps.add(key);
-      renderPermissions();
+      keepScroll(renderPermissions);
     }));
 }
 
@@ -1046,7 +1068,7 @@ function wireSensitiveGroups() {
       const name = b.dataset.app;
       if (openSensitiveApps.has(name)) openSensitiveApps.delete(name);
       else openSensitiveApps.add(name);
-      renderSensitive();
+      keepScroll(renderSensitive);
     }));
   wireSensitiveExcludes();
 }
@@ -2136,7 +2158,7 @@ $("#toggleSensitiveGroups").addEventListener("click", () => {
   } else {
     openSensitiveApps.clear();
   }
-  renderSensitive();
+  keepScroll(renderSensitive);
 });
 $("#togglePermissionGroups").addEventListener("click", () => {
   if (!permissionData) return;
@@ -2148,7 +2170,7 @@ $("#togglePermissionGroups").addEventListener("click", () => {
   } else {
     openPermissionApps.clear();
   }
-  renderPermissions();
+  keepScroll(renderPermissions);
 });
 document.querySelectorAll(".guardrail-toggle").forEach((b) =>
   b.addEventListener("click", () => {
@@ -2237,7 +2259,7 @@ $("#alertCheck").addEventListener("change", (e) => { alertFilter.check = e.targe
 $("#alertState").addEventListener("change", (e) => { alertFilter.state = e.target.value; saveAlertPrefs(); renderAlerts(); });
 $("#clearAlertFilters")?.addEventListener("click", () => {
   alertAppFilter = "";
-  alertFilter = { sev: "", state: "", check: "", window: "", sort: "new", hideAcked: true };
+  alertFilter = { sev: "", state: "", check: "", window: "session", sort: "new", hideAcked: true };
   saveAlertPrefs();
   renderAlerts();
 });

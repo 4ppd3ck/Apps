@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "wgrid",
   "name": "wGrid",
-  "icon": "🚔",
+  "icon": "📡",
   "desc": "Known-IP intel feed — provider network ranges for wHawk and wTower",
   "category": "Tools",
   "port": 0,

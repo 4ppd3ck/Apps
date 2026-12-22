@@ -3,6 +3,15 @@
    trash; click the middle → go up. */
 
 const $ = (s) => document.querySelector(s);
+
+/* Re-rendering a view replaces the button the user just clicked, so the
+   browser loses its scroll anchor and jumps to the top — remember the
+   scroll offset around the redraw and put it back. */
+function keepScroll(render) {
+  const y = window.scrollY;
+  render();
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+}
 const api = async (path, body) => {
   const opt = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
   const r = await fetch(path, opt);
@@ -29,6 +38,7 @@ let restoreFocusPath = null;
 const selected = new Map(); // path -> { name, size }
 let pendingTrash = [];
 const PICK = '__pick__';
+const CUSTOM = '__custom__';
 const rootSel = $('#rootSel');
 
 function fmtBytes(n) {
@@ -194,7 +204,21 @@ const canvas = $('#sun');
 const ctx = canvas.getContext('2d');
 const MAXRINGS = 8;
 
+function goUp() {
+  if (!focus || !focus._parent) return false;
+  focus = focus._parent;
+  hover = null;
+  keepScroll(() => { draw(); renderSel(); renderSideActive(); });
+  return true;
+}
+
 function draw() {
+  const upBtn = $('#upBtn');
+  if (upBtn) {
+    const canUp = !!(focus && focus._parent);
+    upBtn.hidden = !canUp;
+    if (canUp) upBtn.title = `Go up to ${focus._parent.name || focus._parent.path || '/'} (Backspace)`;
+  }
   if (focus && focus !== _huedFocus) {
     _huedFocus = focus;
     assignHues(focus, 0, 0);
@@ -520,7 +544,7 @@ function wireBars(host) {
       const row = button.closest('.bar-row');
       const c = barsKids[+row.dataset.i];
       if (!c) return;
-      if (c.isDir || c.residual) { focus = c; hover = null; draw(); renderSel(); renderSideActive(); }
+      if (c.isDir || c.residual) { focus = c; hover = null; keepScroll(() => { draw(); renderSel(); renderSideActive(); }); }
       else if (c.path) revealPath(c.path);
     });
   });
@@ -609,7 +633,7 @@ canvas.addEventListener('click', (e) => {
   const rMax = size / 2 - 6, rMin = rMax * 0.22;
   const ringW = (rMax - rMin) / MAXRINGS;
   if (Math.hypot(dx, dy) < rMin + ringW - 1.5) {
-    if (focus && focus._parent) { focus = focus._parent; hover = null; draw(); renderSel(); renderSideActive(); }
+    goUp();
     return;
   }
   if (hover && hover !== focus) { focus = hover; hover = null; draw(); renderSel(); renderSideActive(); }
@@ -617,6 +641,7 @@ canvas.addEventListener('click', (e) => {
 
 document.querySelectorAll('#views button').forEach(b =>
   b.addEventListener('click', () => setView(b.dataset.view)));
+$('#upBtn').addEventListener('click', () => goUp());
 $('#views').addEventListener('keydown', (e) => {
   const tabs = [...$('#views').querySelectorAll('[role="tab"]')];
   const current = tabs.indexOf(document.activeElement);
@@ -660,12 +685,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '3') { setView('bars'); }
   else if ((e.key === 'Backspace' || e.key === 'Escape')) {
     if (!$('#ctxMenu').hidden) { closeCtxMenu(); return; }
-    if (focus && focus._parent) {
-      e.preventDefault();
-      focus = focus._parent;
-      hover = null;
-      draw(); renderSel(); renderSideActive();
-    }
+    if (goUp()) e.preventDefault();
   }
 });
 
@@ -879,7 +899,7 @@ function renderBig() {
     const idx = +btn.closest('.folder-hit').dataset.fi;
     btn.addEventListener('click', () => {
       focus = folderMatches[idx];
-      draw(); renderSel(); renderSideActive();
+      keepScroll(() => { draw(); renderSel(); renderSideActive(); });
     });
   });
   bindPicks(host);
@@ -1268,9 +1288,28 @@ async function loadRoots() {
     const opts = d.roots.map(r => `<option value="${esc(r.path)}">${esc(r.name)} — ${esc(r.path)}</option>`).join('');
     rootSel.innerHTML =
       `<optgroup label="Locations">${opts}</optgroup>` +
-      `<optgroup label="Custom"><option value="${PICK}">📁 Choose folder or volume…</option></optgroup>`;
+      `<optgroup label="Custom">` +
+      `<option value="${CUSTOM}" hidden disabled>Custom scan</option>` +
+      `<option value="${PICK}">📁 Choose folder or volume…</option>` +
+      `</optgroup>`;
+    syncCustomRootOption(pendingRoots.length > 0);
     renderScanScope();
   } catch { }
+}
+
+function syncCustomRootOption(selectCustom) {
+  const customOpt = rootSel.querySelector(`option[value="${CUSTOM}"]`);
+  const hasQueued = pendingRoots.length > 0;
+  if (customOpt) {
+    customOpt.hidden = !hasQueued;
+    customOpt.disabled = !hasQueued;
+  }
+  if (hasQueued && selectCustom) {
+    rootSel.value = CUSTOM;
+  } else if (!hasQueued && rootSel.value === CUSTOM) {
+    const first = [...rootSel.options].find(o => o.value !== PICK && o.value !== CUSTOM);
+    rootSel.value = first ? first.value : '';
+  }
 }
 
 function renderChips() {
@@ -1284,6 +1323,7 @@ function renderChips() {
       savePendingRoots();
       renderChips();
     }));
+  syncCustomRootOption(false);
   renderScanScope();
 }
 
@@ -1295,7 +1335,7 @@ function renderScanScope(extra) {
     const count = pendingRoots.length;
     base = `${count} location${count === 1 ? '' : 's'} queued`;
     scanBtn.textContent = `Scan ${count} location${count === 1 ? '' : 's'}`;
-  } else if (rootSel.value && rootSel.value !== PICK) {
+  } else if (rootSel.value && rootSel.value !== PICK && rootSel.value !== CUSTOM) {
     const option = rootSel.selectedOptions[0];
     base = `Scan location: ${option ? option.textContent : rootSel.value}`;
     scanBtn.textContent = 'Scan';
@@ -1314,12 +1354,13 @@ function addRoots(paths) {
   }
   savePendingRoots();
   renderChips();
+  if (pendingRoots.length) syncCustomRootOption(true);
   return added;
 }
 
 $('#addBtn').addEventListener('click', () => {
   const v = rootSel.value;
-  if (!v || v === PICK) { toast('Choose a location first'); return; }
+  if (!v || v === PICK || v === CUSTOM) { toast('Choose a location first'); return; }
   addRoots([v]);
 });
 
@@ -1330,8 +1371,12 @@ rootSel.addEventListener('change', async () => {
     const n = addRoots(d.paths || []);
     toast(n ? `Added ${n} location${n === 1 ? '' : 's'} — Scan to start` : 'No folder chosen');
   } catch (e) { toast('Picker failed: ' + e.message); }
-  const first = [...rootSel.options].find(o => o.value !== PICK);
-  rootSel.value = first ? first.value : '';
+  if (pendingRoots.length) {
+    syncCustomRootOption(true);
+  } else {
+    const first = [...rootSel.options].find(o => o.value !== PICK && o.value !== CUSTOM);
+    rootSel.value = first ? first.value : '';
+  }
   renderScanScope();
 });
 
@@ -1365,7 +1410,7 @@ $('#scanBtn').addEventListener('click', () => {
     roots = [...pendingRoots];
   } else {
     const v = rootSel.value;
-    if (!v || v === PICK) { toast('Choose a folder to scan'); return; }
+    if (!v || v === PICK || v === CUSTOM) { toast('Choose a folder to scan'); return; }
     roots = [v];
   }
   restoreFocusPath = null;

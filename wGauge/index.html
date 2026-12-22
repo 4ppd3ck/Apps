@@ -43,10 +43,11 @@
           <button id="treemapTab" class="btn ghost" data-view="treemap" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">▦ Treemap</button>
           <button id="barsTab" class="btn ghost" data-view="bars" role="tab" aria-controls="chartPanel" aria-selected="false" tabindex="-1">≡ Bars</button>
         </div>
+        <button id="upBtn" class="btn ghost small-btn" title="Go up one level (Backspace)" hidden>↑ Up</button>
         <button id="colorModeBtn" class="btn ghost small-btn" title="Switch between branch colors and file-age colors">🎨 Branch</button>
       </div>
       <div id="ageLegend" class="age-legend" hidden></div>
-      <p class="chart-hint" id="chartHint">Click a folder to zoom · right-click for actions · click center or Backspace to go up · 1/2/3 switch views.</p>
+      <p class="chart-hint" id="chartHint">Click a folder to zoom · right-click for actions · ↑ Up, center, or Backspace to go up · 1/2/3 switch views.</p>
       <div class="chart-area" role="tabpanel" id="chartPanel" tabindex="0" aria-labelledby="sunTab">
         <canvas id="sun" width="900" height="900" aria-label="Interactive disk usage chart. Switch to Bars for keyboard-accessible navigation."></canvas>
         <div id="bars" class="bars" hidden></div>

@@ -106,7 +106,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot bind %s: %w", addr, err)
 	}
-	fmt.Printf("📡 wGrid v%s at http://127.0.0.1:%d  (known-IP intel feed — state in %s)\n", appVersion, port, dataDir)
+	fmt.Printf("📡 wGrid at http://127.0.0.1:%d  (known-IP intel feed — state in %s)\n", port, dataDir)
 	handler := hostGuard("127.0.0.1", mux)
 	handler = tokenFence(os.Getenv("APPDECK_TOKEN"), handler)
 	// one wrapper chain for everything: every response gets the no-cache

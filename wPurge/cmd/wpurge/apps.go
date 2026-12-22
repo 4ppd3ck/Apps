@@ -652,6 +652,10 @@ func (s *server) invalidateAppsList() {
 	s.appsListMu.Lock()
 	s.appsListCache = nil
 	s.appsListMu.Unlock()
+	// the footprint strip sizes the same inventory — drop it too
+	s.footprintMu.Lock()
+	s.footprintCache = nil
+	s.footprintMu.Unlock()
 }
 
 // buildAppsList is the uncached form.

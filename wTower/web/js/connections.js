@@ -127,7 +127,7 @@ $("connections-list").addEventListener("click", (event) => {
   } else {
     state.expandedConnectionGroups.add(groupKey);
   }
-  renderConnectionHistory();
+  keepScroll(renderConnectionHistory);
 });
 function connectionStatus(connection) {
   if (connection.ended_at || String(connection.state || "").toUpperCase() === "CLOSED") return "closed";
@@ -191,7 +191,7 @@ $("tbl-live-conns").addEventListener("click", (event) => {
   } else {
     state.expandedLiveGroups.add(key);
   }
-  renderLiveConnections();
+  keepScroll(renderLiveConnections);
 });
 multiFilters["app-live-conns"] = createMultiFilter("app-live-conns", {
   allLabel: "All apps", live: true, onChange: renderLiveConnections });
@@ -257,7 +257,7 @@ $("tbl-geo-countries").addEventListener("click", (event) => {
   } else {
     state.expandedCountryGroups.add(key);
   }
-  renderGeoCountries();
+  keepScroll(renderGeoCountries);
 });
 clickSort("tbl-live-conns", state.sortLive, renderLiveConnections,
   ["app", "pid", "user", "proto", "remote", "service", "local", "geo",
@@ -283,16 +283,18 @@ clickSubSort("tbl-sites", state.sortSitesSub, renderSites,
 clickSubSort("tbl-geo-countries", state.sortGeoSub, renderGeoCountries,
   IP_SUB_COLS.map(([key]) => key));
 // expand/collapse all groups (visible groups after filtering; the buttons
-// hide themselves while a table is in a flat mode)
-wireGroupToggles("live-expand-all", "live-collapse-all",
+// hide themselves while a table is in a flat mode). The registry lives here,
+// above the wire calls, so the wiring at load time can reach it.
+const groupToggleSync = {};
+wireGroupToggles("live-expand-all",
   () => state.visibleLiveGroupKeys, state.expandedLiveGroups,
   renderLiveConnections);
-wireGroupToggles("geo-expand-all", "geo-collapse-all",
+wireGroupToggles("geo-expand-all",
   () => state.visibleCountryGroupKeys, state.expandedCountryGroups,
   renderGeoCountries);
-wireGroupToggles("sites-expand-all", "sites-collapse-all",
+wireGroupToggles("sites-expand-all",
   () => state.visibleSiteGroupKeys, state.expandedDestGroups, renderSites);
-wireGroupToggles("history-expand-all", "history-collapse-all",
+wireGroupToggles("history-expand-all",
   () => (state.visibleConnectionGroups || [])
     .map((group) => JSON.stringify([group.pid, group.app])),
   state.expandedConnectionGroups, renderConnectionHistory);
@@ -328,7 +330,7 @@ $("tbl-sites").addEventListener("click", (event) => {
   } else {
     state.expandedDestGroups.add(key);
   }
-  renderSites();
+  keepScroll(renderSites);
 });
 $("clear-sites-filters").addEventListener("click", () => {
   multiFilters["sites-app"].clear();
@@ -658,24 +660,29 @@ function clickSubSort(targetId, sortState, rerender, cols) {
   });
 }
 
-/* Expand all / collapse all for the groupable tables. Expand affects the
-   groups currently visible after filtering (each render stashes their
-   keys in state); collapse clears the whole set. The buttons hide while a
-   table is in a flat (ungrouped) mode. */
-function wireGroupToggles(expandId, collapseId, keySource, expandedSet, rerender) {
-  $(expandId).addEventListener("click", () => {
-    for (const key of keySource()) expandedSet.add(key);
-    rerender();
+/* Expand all / collapse all for the groupable tables, as a single button
+   that flips its label: "Collapse all" while any visible group is expanded,
+   "Expand all" otherwise. Expand affects the groups currently visible after
+   filtering (each render stashes their keys in state); collapse clears the
+   whole set. The button hides while a table is in a flat (ungrouped) mode. */
+function wireGroupToggles(btnId, keySource, expandedSet, rerender) {
+  const btn = $(btnId);
+  btn.addEventListener("click", () => {
+    const keys = keySource();
+    if (keys.some((k) => expandedSet.has(k))) expandedSet.clear();
+    else for (const key of keys) expandedSet.add(key);
+    keepScroll(rerender);
   });
-  $(collapseId).addEventListener("click", () => {
-    expandedSet.clear();
-    rerender();
-  });
+  groupToggleSync[btnId] = () => {
+    btn.textContent = keySource().some((k) => expandedSet.has(k))
+      ? "Collapse all" : "Expand all";
+  };
+  groupToggleSync[btnId]();
 }
 
-function setGroupTogglesVisible(expandId, collapseId, visible) {
-  $(expandId).hidden = !visible;
-  $(collapseId).hidden = !visible;
+function setGroupTogglesVisible(btnId, visible) {
+  $(btnId).hidden = !visible;
+  if (visible && groupToggleSync[btnId]) groupToggleSync[btnId]();
 }
 
 function countryCellHTML(row) {
@@ -763,7 +770,7 @@ function renderGeoCountries() {
 
   const body = $("tbl-geo-countries").tBodies[0];
   if (state.countriesMode === "flat") {
-    setGroupTogglesVisible("geo-expand-all", "geo-collapse-all", false);
+    setGroupTogglesVisible("geo-expand-all", false);
     body.innerHTML = sortRowsBy(rows, state.sortGeo)
       .map((row) => countryFlatRowHTML(row)).join("") ||
       '<tr><td colspan="9" class="dim">no external destinations match these filters</td></tr>';
@@ -772,7 +779,7 @@ function renderGeoCountries() {
       `${rows.length} of ${total} IP${total === 1 ? "" : "s"}`;
     return;
   }
-  setGroupTogglesVisible("geo-expand-all", "geo-collapse-all", true);
+  setGroupTogglesVisible("geo-expand-all", true);
 
   // grouped: one summary row per country, expandable to a sortable IP table
   const groups = new Map();
@@ -865,7 +872,7 @@ function renderSites() {
 
   if (groupBy === "flat") {
     // one row per app + site — for users who prefer no expand/collapse
-    setGroupTogglesVisible("sites-expand-all", "sites-collapse-all", false);
+    setGroupTogglesVisible("sites-expand-all", false);
     let rows = [];
     for (const app of state.destinations.apps || []) {
       for (const sub of app.sites || []) {
@@ -896,7 +903,7 @@ function renderSites() {
       `<td class="mono" title="per-socket TCP counters">${bytesCellHTML(row.bytes_out)}</td>` +
       `<td class="dim">${lastSeenCellHTML(row.last_seen)}</td></tr>`).join("");
   } else {
-    setGroupTogglesVisible("sites-expand-all", "sites-collapse-all", true);
+    setGroupTogglesVisible("sites-expand-all", true);
     const groups = [];
     for (const site of state.destinations.sites || []) {
       if (groupBy !== "site") continue;
@@ -1118,7 +1125,7 @@ function renderLiveConnections() {
   });
   const body = $("tbl-live-conns").tBodies[0];
   if (state.liveGroupBy !== "app") {
-    setGroupTogglesVisible("live-expand-all", "live-collapse-all", false);
+    setGroupTogglesVisible("live-expand-all", false);
     body.innerHTML = sortRowsBy(rows, state.sortLive).map(liveConnRowHTML).join("") ||
       '<tr><td colspan="13" class="dim">no live connections match these filters</td></tr>';
     tickConnectionDurations();
@@ -1165,7 +1172,7 @@ function renderLiveConnections() {
     };
   });
   state.visibleLiveGroupKeys = groupRows.map((group) => group.key);
-  setGroupTogglesVisible("live-expand-all", "live-collapse-all", true);
+  setGroupTogglesVisible("live-expand-all", true);
   body.innerHTML = sortRowsBy(groupRows, state.sortLive).map((group) => {
     const expanded = state.expandedLiveGroups.has(group.key);
     const expandButton = `<button class="connection-expand" type="button" ` +

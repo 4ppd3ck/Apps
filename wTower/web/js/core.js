@@ -410,6 +410,15 @@ function esc(s) {
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/* Re-rendering a table replaces the row the user just clicked, so the
+   browser loses its scroll anchor and jumps to the top of the page —
+   remember the scroll offset around the render and put it back. */
+function keepScroll(render) {
+  const y = window.scrollY;
+  render();
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+}
+
 /* ------------------------------------------------------------- themes -- */
 let appliedThemeKeys = [];
 let themeMessageTimer = 0;

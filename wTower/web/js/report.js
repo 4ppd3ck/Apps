@@ -818,14 +818,14 @@ $("report-view").addEventListener("click", (e) => {
     const table = toggle.dataset.reportTableToggle;
     state.reportTableHidden[table] = !state.reportTableHidden[table];
     applyReportTableHidden(table);
-    if (state.report) renderReport(state.report);
+    if (state.report) keepScroll(() => renderReport(state.report));
     return;
   }
   const btn = e.target.closest("[data-report-expand]");
   if (!btn) return;
   const table = btn.dataset.reportExpand;
   state.reportExpanded[table] = !state.reportExpanded[table];
-  if (state.report) renderReport(state.report);
+  if (state.report) keepScroll(() => renderReport(state.report));
 });
 for (const view of [...Object.keys(DEFAULT_PANEL_VIEWS), "report", "settings"]) {
   $(`view-${view}`)?.addEventListener("click", () => setView(view));

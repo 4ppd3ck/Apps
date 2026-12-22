@@ -47,7 +47,10 @@ restorable.
   tune it, bring it back.
 - **🗑️ App uninstaller — one app or a whole batch** — pick an app (or check
   several and press *Uninstall selected*): Descale collects the binary plus its scattered
-  traces (preferences, appdata, caches) for one confirmed Trash move. Batch
+  traces (preferences, appdata, caches) for one confirmed Trash move. Includes a collapsible
+  **App Disk Footprint** strip (`GET /api/app/footprint`) with **Balanced** (proportional
+  bars) and **Linear** views, **Top size / Least size** ordering, responsive top 5/10/15
+  capping, and click-to-inspect / Ctrl+Click selection. Batch
   uninstalls write one restorable journal entry per app; running apps and
   AppDeck apps (their removal is permanent) are skipped with a reason —
   uninstall AppDeck apps from the launcher's own batch select.

@@ -139,19 +139,34 @@ func sevPriority(sev string) string {
 // (landing on the Watchdog tab); empty means no click action is offered.
 var NotifyURL string
 
+// NotifyFocusURL is AppDeck's /api/tab/open?id=... URL when wHawk runs under
+// AppDeck. When set, clicking a terminal-notifier toast brings AppDeck to the
+// front and focuses the existing wHawk tab instead of opening a browser tab.
+var NotifyFocusURL string
+
 // lookPath is exec.LookPath, indirected for tests.
 var lookPath = exec.LookPath
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // terminalNotifierCmd is the toast of terminal-notifier, where it is
-// installed: its -open flag makes clicking the toast open the dashboard.
-// nil when it is not.
+// installed: its -execute/-open flag makes clicking the toast focus the
+// existing AppDeck tab or open the dashboard. nil when it is not.
 func terminalNotifierCmd(title, body string, sound bool) *exec.Cmd {
 	tn, err := lookPath("terminal-notifier")
 	if err != nil {
 		return nil
 	}
 	args := []string{"-title", title, "-message", body}
-	if NotifyURL != "" {
+	if NotifyFocusURL != "" {
+		cmdStr := fmt.Sprintf("curl -sf --max-time 2 %s >/dev/null 2>&1", shellQuote(NotifyFocusURL))
+		if NotifyURL != "" {
+			cmdStr += fmt.Sprintf(" || open %s", shellQuote(NotifyURL))
+		}
+		args = append(args, "-execute", cmdStr)
+	} else if NotifyURL != "" {
 		args = append(args, "-open", NotifyURL)
 	}
 	if sound {

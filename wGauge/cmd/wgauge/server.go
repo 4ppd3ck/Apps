@@ -331,7 +331,7 @@ func main() {
 	root := resolveRoot()
 	srv := &server{root: root, scanner: NewScanner()}
 	addr := host + ":" + strconv.Itoa(port)
-	println("wGauge " + Version + " — disk space explorer (read-only)")
+	println("wGauge — disk space explorer (read-only)")
 	println("  serving : http://" + addr)
 	if root != "" {
 		println("  app root: " + root)

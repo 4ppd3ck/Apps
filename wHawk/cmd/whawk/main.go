@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -89,7 +91,7 @@ func main() {
 	}
 	warnPortConflicts(rules)
 
-	fmt.Printf("wHawk %s  (%s/%s, %s)\n", Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+	fmt.Printf("wHawk  (%s/%s, %s)\n", runtime.GOOS, runtime.GOARCH, runtime.Version())
 	fmt.Printf("  data dir : %s\n", dataDir)
 	fmt.Printf("  monitor  : %s\n", rules.MonitorURL)
 	fmt.Printf("  intel    : %s\n", rules.IntelURL)
@@ -127,8 +129,16 @@ func main() {
 	go engine.Run()
 
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
-	// macOS notification clicks (terminal-notifier) open the dashboard here
+	// macOS notification clicks (terminal-notifier) focus the AppDeck tab when
+	// running inside AppDeck, or open the standalone dashboard URL otherwise.
 	NotifyURL = "http://" + addr + "/"
+	if lurl := launcherURL(); lurl != "" {
+		appID := os.Getenv("APPDECK_APP_ID")
+		if appID == "" {
+			appID = "whawk"
+		}
+		NotifyFocusURL = strings.TrimRight(lurl, "/") + "/api/tab/open?id=" + url.QueryEscape(appID)
+	}
 	srv := &Server{
 		engine: engine, store: store, monitor: monitor,
 		hub: hub, dataDir: dataDir, exclusions: exclusions,

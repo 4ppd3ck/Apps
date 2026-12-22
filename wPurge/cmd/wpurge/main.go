@@ -252,6 +252,13 @@ type server struct {
 	appsListMu    sync.Mutex
 	appsListCache *appsListResult
 	appsListAt    time.Time
+
+	// footprint TTL cache: the Uninstall tab's Disk Footprint strip sizes
+	// every install location (a full walk of each bundle), so the result is
+	// cached and dropped together with the app list it was built from.
+	footprintMu    sync.Mutex
+	footprintCache *footprintResult
+	footprintAt    time.Time
 }
 
 // migrateHome moves the pre-rename ~/.descale data to ~/.wpurge once, so
@@ -316,6 +323,7 @@ func serve(args []string) error {
 	mux.HandleFunc("GET /api/journal", srv.handleJournal)
 	mux.HandleFunc("POST /api/restore", srv.handleRestore)
 	mux.HandleFunc("GET /api/apps", srv.handleApps)
+	mux.HandleFunc("GET /api/app/footprint", srv.handleAppFootprint)
 	mux.HandleFunc("GET /api/app/icon", srv.handleAppIcon)
 	mux.HandleFunc("POST /api/app/leftovers", srv.handleAppLeftovers)
 	mux.HandleFunc("POST /api/app/leftovers/delete", srv.handleAppLeftoversDelete)
@@ -352,7 +360,7 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot bind %s: %w", addr, err)
 	}
-	fmt.Printf("💧 wPurge v%s at http://127.0.0.1:%d  (read-only until you confirm a clean)\n", appVersion, port)
+	fmt.Printf("wPurge at http://127.0.0.1:%d  (read-only until you confirm a clean)\n", port)
 	handler := hostGuard("127.0.0.1", mux)
 	handler = tokenFence(os.Getenv("APPDECK_TOKEN"), handler)
 	httpSrv := &http.Server{Handler: handler}

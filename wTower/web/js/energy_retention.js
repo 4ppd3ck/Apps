@@ -251,6 +251,12 @@ function renderVisits() {
     (!site || (v.label || v.domain) === site) &&
     (!query || `${v.domain} ${v.label || ""} ${v.app} ${v.country || ""}`
       .toLowerCase().includes(query)));
+  const visitsBtn = $("visits-expand-all");
+  if (visitsBtn) {
+    visitsBtn.textContent =
+      rows.some((v) => state.expandedVisitGroups.has(v.label || v.domain))
+        ? "Collapse all" : "Expand all";
+  }
 
   const groupMap = new Map();
   for (const v of rows) {
@@ -354,18 +360,18 @@ $("tbl-visits")?.addEventListener("click", (e) => {
   const key = decodeURIComponent(btn.dataset.visitGroup);
   if (state.expandedVisitGroups.has(key)) state.expandedVisitGroups.delete(key);
   else state.expandedVisitGroups.add(key);
-  renderVisits();
+  keepScroll(renderVisits);
 });
 
 $("visits-expand-all")?.addEventListener("click", () => {
   if (!state.expandedVisitGroups) state.expandedVisitGroups = new Set();
-  for (const v of state.visits || []) state.expandedVisitGroups.add(v.label || v.domain);
-  renderVisits();
-});
-
-$("visits-collapse-all")?.addEventListener("click", () => {
-  if (state.expandedVisitGroups) state.expandedVisitGroups.clear();
-  renderVisits();
+  const keys = (state.visits || []).map((v) => v.label || v.domain);
+  if (keys.some((k) => state.expandedVisitGroups.has(k))) {
+    state.expandedVisitGroups.clear();
+  } else {
+    for (const k of keys) state.expandedVisitGroups.add(k);
+  }
+  keepScroll(renderVisits);
 });
 
 const VISIT_COLS = ["domain", "app", "vstarted", "vended", "span", "active",

@@ -7,15 +7,19 @@ function renderSettingsView() {
   const panelNames = prefs.panel_names || {};
   const panelTabs = prefs.panel_tabs || {};
 
-  const bindCounter = (input, maxLen) => {
-    const counter = input.parentElement.querySelector(".settings-char");
-    const update = () => {
-      const len = input.value.trim().length;
-      counter.textContent = `${len}/${maxLen}`;
-      counter.classList.toggle("near-max", len >= maxLen - 2);
+  const bindNameValidation = (input, maxLen) => {
+    const check = () => {
+      const val = input.value;
+      const tooLong = val.trim().length > maxLen;
+      const badChar = /[^a-zA-Z0-9 _.\-&()/]/.test(val.trim());
+      const invalid = tooLong || badChar;
+      input.classList.toggle("input-invalid", invalid);
+      input.setCustomValidity(
+        tooLong ? `Max ${maxLen} characters` : (badChar ? "Unsupported character" : "")
+      );
     };
-    input.addEventListener("input", update);
-    update();
+    input.addEventListener("input", check);
+    check();
   };
 
   const savedTabOrder = Array.isArray(prefs.tab_order) ? prefs.tab_order : [];
@@ -33,27 +37,11 @@ function renderSettingsView() {
     return `<div class="settings-row settings-row-tab" data-settings-tab="${esc(tabId)}">` +
       `<button type="button" class="settings-drag" draggable="true" title="Drag to reorder tab">&#8942;&#8942;</button>` +
       `<input type="checkbox" class="settings-chk" data-tab-visible="${esc(tabId)}" title="Show or hide this tab"${checked ? " checked" : ""}>` +
-      `<input class="filter settings-input" type="text" maxlength="${TAB_MAX_LEN}" ` +
+      `<input class="filter settings-input" type="text" ` +
       `data-tab-name="${esc(tabId)}" value="${esc(val)}" placeholder="${esc(defLabel)}" title="Default: ${esc(defLabel)}">` +
-      `<span class="settings-char">0/${TAB_MAX_LEN}</span>` +
-      `<span class="settings-move"><button type="button" data-tab-up="${esc(tabId)}" title="Move tab earlier">&uarr;</button><button type="button" data-tab-dn="${esc(tabId)}" title="Move tab later">&darr;</button></span>` +
       `</div>`;
   }).join("");
-  tabsEl.querySelectorAll("input[data-tab-name]").forEach((inp) => bindCounter(inp, TAB_MAX_LEN));
-  tabsEl.querySelectorAll("[data-tab-up]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const row = btn.closest(".settings-row-tab");
-      const prev = row?.previousElementSibling;
-      if (row && prev) tabsEl.insertBefore(row, prev);
-    });
-  });
-  tabsEl.querySelectorAll("[data-tab-dn]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const row = btn.closest(".settings-row-tab");
-      const next = row?.nextElementSibling;
-      if (row && next) tabsEl.insertBefore(next, row);
-    });
-  });
+  tabsEl.querySelectorAll("input[data-tab-name]").forEach((inp) => bindNameValidation(inp, TAB_MAX_LEN));
   let draggedTabRow = null;
   tabsEl.querySelectorAll(".settings-drag").forEach((grip) => {
     const row = grip.closest(".settings-row-tab");
@@ -116,36 +104,103 @@ function renderSettingsView() {
     const dragCtrl = `<button type="button" class="settings-drag" draggable="true" title="Drag to reorder">&#8942;&#8942;</button>`;
     const visCtrl = movable
       ? `<input type="checkbox" class="settings-chk" data-panel-visible="${esc(id)}" title="Show or hide this panel"${state.tableVisibility[id] !== false ? " checked" : ""}>`
-      : `<span></span>`;
+      : `<span class="settings-chk-spacer"></span>`;
     const tabCtrl = movable
       ? `<select class="filter" data-panel-tab="${esc(id)}">` +
         tabOptions.map((t) => `<option value="${esc(t)}"${t === curTab ? " selected" : ""}>${esc(PANEL_VIEW_LABELS[t] || DEFAULT_PANEL_VIEW_LABELS[t])}</option>`).join("") +
         `</select>`
       : `<span class="settings-fixed">Report</span>`;
-    const moveCtrl = `<span class="settings-move"><button type="button" data-move-up="${esc(id)}" title="Move up">&uarr;</button><button type="button" data-move-dn="${esc(id)}" title="Move down">&darr;</button></span>`;
     return `<div class="settings-row settings-row-panel" data-settings-panel="${esc(id)}" data-movable="${movable ? "1" : "0"}">` +
       dragCtrl +
       visCtrl +
-      `<input class="filter settings-input" type="text" maxlength="${PANEL_MAX_LEN}" ` +
+      `<input class="filter settings-input" type="text" ` +
       `data-panel-name="${esc(id)}" value="${esc(val)}" placeholder="${esc(defLabel)}" title="Default: ${esc(defLabel)}">` +
-      `<span class="settings-char">0/${PANEL_MAX_LEN}</span>` +
       tabCtrl +
-      moveCtrl +
       `</div>`;
   };
+
+  const COLLAPSE_KEY = "wtower_settings_collapsed_groups";
+  const loadCollapsedGroups = () => {
+    try {
+      const raw = localStorage.getItem(COLLAPSE_KEY);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch {
+      return new Set();
+    }
+  };
+  const saveCollapsedGroups = (set) => {
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...set])); } catch {}
+  };
+  const collapsedGroups = loadCollapsedGroups();
 
   panelsEl.className = "settings-panels-groups";
   panelsEl.innerHTML = groups.map((g) => `
     <div class="settings-tab-group" data-settings-group="${esc(g.tabId)}">
-      <div class="settings-tab-group-head">
+      <div class="settings-tab-group-head" role="button" tabindex="0" aria-expanded="true">
         <span class="settings-tab-group-title">
+          <button type="button" class="settings-group-toggle" tabindex="-1" aria-hidden="true">&#9662;</button>
           ${g.movableTab ? `<input type="checkbox" class="settings-chk" data-group-all="${esc(g.tabId)}" title="Show or hide all panels in this tab">` : ""}
           <span>${esc(g.title)}</span>
         </span>
-        <span class="visibility-group-count">${g.items.length}</span>
+        <span class="settings-group-head-right">
+          <span class="visibility-group-count">${g.items.length}</span>
+        </span>
       </div>
       ${g.items.length ? g.items.map(renderPanelRow).join("") : '<div class="settings-empty dim" style="font-size:11.5px;padding:4px 0">No panels in this tab</div>'}
     </div>`).join("");
+
+  const toggleAllBtn = $("settings-panels-toggle-all");
+  const isFiltered = () => (($("settings-panel-filter")?.value || "").trim() !== "");
+  const syncCollapseUI = () => {
+    const filtering = isFiltered();
+    const visibleGroups = [...panelsEl.querySelectorAll(".settings-tab-group")].filter((g) => !g.hidden);
+    panelsEl.querySelectorAll(".settings-tab-group").forEach((grp) => {
+      const collapsed = !filtering && collapsedGroups.has(grp.dataset.settingsGroup);
+      grp.classList.toggle("collapsed", collapsed);
+      const head = grp.querySelector(".settings-tab-group-head");
+      if (head) head.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    });
+    if (toggleAllBtn) {
+      const allCollapsed = !filtering && visibleGroups.length > 0 && visibleGroups.every((g) => collapsedGroups.has(g.dataset.settingsGroup));
+      toggleAllBtn.textContent = allCollapsed ? "Expand all" : "Collapse all";
+      toggleAllBtn.disabled = filtering || visibleGroups.length === 0;
+    }
+  };
+  const toggleGroup = (grp) => {
+    const id = grp.dataset.settingsGroup;
+    if (!id) return;
+    if (collapsedGroups.has(id)) collapsedGroups.delete(id);
+    else collapsedGroups.add(id);
+    saveCollapsedGroups(collapsedGroups);
+    syncCollapseUI();
+  };
+  panelsEl.querySelectorAll(".settings-tab-group-head").forEach((head) => {
+    const grp = head.closest(".settings-tab-group");
+    head.addEventListener("click", (e) => {
+      if (e.target.closest("input[data-group-all]")) return;
+      toggleGroup(grp);
+    });
+    head.addEventListener("keydown", (e) => {
+      if (e.target.closest("input[data-group-all]")) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleGroup(grp);
+      }
+    });
+  });
+  if (toggleAllBtn) {
+    toggleAllBtn.onclick = () => {
+      if (isFiltered()) return;
+      const visibleGroups = [...panelsEl.querySelectorAll(".settings-tab-group")].filter((g) => !g.hidden);
+      const allCollapsed = visibleGroups.length > 0 && visibleGroups.every((g) => collapsedGroups.has(g.dataset.settingsGroup));
+      for (const g of visibleGroups) {
+        if (allCollapsed) collapsedGroups.delete(g.dataset.settingsGroup);
+        else collapsedGroups.add(g.dataset.settingsGroup);
+      }
+      saveCollapsedGroups(collapsedGroups);
+      syncCollapseUI();
+    };
+  }
 
   const syncGroupCountsAndChecks = () => {
     panelsEl.querySelectorAll(".settings-tab-group").forEach((grp) => {
@@ -173,7 +228,7 @@ function renderSettingsView() {
   };
   syncGroupCountsAndChecks();
 
-  panelsEl.querySelectorAll("input[data-panel-name]").forEach((inp) => bindCounter(inp, PANEL_MAX_LEN));
+  panelsEl.querySelectorAll("input[data-panel-name]").forEach((inp) => bindNameValidation(inp, PANEL_MAX_LEN));
   panelsEl.querySelectorAll("input[data-panel-visible]").forEach((chk) => {
     chk.addEventListener("change", async () => {
       const id = chk.dataset.panelVisible;
@@ -243,27 +298,6 @@ function renderSettingsView() {
     saveDashboardLayout();
   };
 
-  panelsEl.querySelectorAll("[data-move-up]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const row = btn.closest(".settings-row-panel");
-      const prev = row?.previousElementSibling;
-      if (row && prev && prev.dataset.settingsPanel) {
-        row.parentElement.insertBefore(row, prev);
-        syncDomOrderFromSettings(row.dataset.movable !== "1");
-      }
-    });
-  });
-  panelsEl.querySelectorAll("[data-move-dn]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const row = btn.closest(".settings-row-panel");
-      const next = row?.nextElementSibling;
-      if (row && next && next.dataset.settingsPanel) {
-        row.parentElement.insertBefore(next, row);
-        syncDomOrderFromSettings(row.dataset.movable !== "1");
-      }
-    });
-  });
-
   let draggedRow = null;
   panelsEl.querySelectorAll(".settings-drag").forEach((grip) => {
     const row = grip.closest(".settings-row-panel");
@@ -331,6 +365,7 @@ function renderSettingsView() {
       });
       grp.hidden = q !== "" && shown === 0;
     });
+    syncCollapseUI();
   };
   const filterInput = $("settings-panel-filter");
   if (filterInput) {
