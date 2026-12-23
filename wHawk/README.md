@@ -1,4 +1,4 @@
-# 🚨 wHawk
+# 🦅 wHawk
 
 **A host-compromise watchdog for your machine — RATs, MITM, rogue IPs, zombie processes,
 keyloggers, exfiltration: checked every 15 seconds, alerted the moment they appear.**
@@ -65,7 +65,7 @@ exactly the way malware stages itself.)*
 ### The easy way — with the AppDeck launcher
 
 1. Put this folder in the launcher's `Apps/` directory (or import its zip).
-2. Start the launcher — it builds wHawk on first start — and click the **🚨 wHawk**
+2. Start the launcher — it builds wHawk on first start — and click the **🦅 wHawk**
    tile. Run it beside **wTower** and **wGrid** for the full picture; the peers are
    found automatically through the launcher's app registry.
 

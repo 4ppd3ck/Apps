@@ -85,7 +85,7 @@ func NotifyWebhook(a *Alert, rules *Notify) {
 			"?chat_id=" + url.QueryEscape(rules.WebhookChatID)
 		payload, _ := json.Marshal(map[string]string{
 			"chat_id": rules.WebhookChatID,
-			"text": fmt.Sprintf("🚨 wHawk %s: %s — %s",
+			"text": fmt.Sprintf("🦅 wHawk %s: %s — %s",
 				strings.ToUpper(a.Severity), a.Title, a.Detail),
 		})
 		body = bytes.NewReader(payload)
@@ -480,7 +480,7 @@ func (w *capWriter) String() string { return string(w.buf) }
 
 // Notify sends a desktop notification for an alert. Best effort everywhere.
 func NotifyAlert(a *Alert, sound bool) {
-	title := fmt.Sprintf("🚨 wHawk: %s", strings.ToUpper(a.Severity))
+	title := fmt.Sprintf("🦅 wHawk: %s", strings.ToUpper(a.Severity))
 	// the plain-English sentence reads better in a toast than raw detail
 	body := fmt.Sprintf("%s — %s", a.Title, a.Detail)
 	if a.Plain != "" {
